@@ -6,6 +6,7 @@ const DB_NAME = 'recall_pkm.db';
 
 class ExpoSQLiteAdapter implements DatabaseAdapter {
   private txDepth = 0;
+  private txTail: Promise<void> = Promise.resolve();
 
   constructor(private readonly db: SQLite.SQLiteDatabase) {}
 
@@ -36,32 +37,52 @@ class ExpoSQLiteAdapter implements DatabaseAdapter {
   }
 
   async withTransactionAsync<T>(fn: () => Promise<T>): Promise<T> {
-    const isOuter = this.txDepth === 0;
-    const savepoint = `sp_${this.txDepth + 1}`;
-    this.txDepth += 1;
+    // Nested transaction inside an already-running serialized transaction uses SAVEPOINT
+    if (this.txDepth > 0) {
+      return this.runNestedTransaction(fn);
+    }
 
+    // Serialize top-level transactions so concurrent async callers never interleave BEGIN/COMMIT
+    const prev = this.txTail;
+    let release!: () => void;
+    this.txTail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    await prev;
+    let began = false;
+    this.txDepth = 1;
     try {
-      if (isOuter) {
-        await this.db.execAsync('BEGIN IMMEDIATE;');
-      } else {
-        await this.db.execAsync(`SAVEPOINT ${savepoint};`);
-      }
-
+      await this.db.execAsync('BEGIN IMMEDIATE;');
+      began = true;
       const result = await fn();
-
-      if (isOuter) {
-        await this.db.execAsync('COMMIT;');
-      } else {
-        await this.db.execAsync(`RELEASE SAVEPOINT ${savepoint};`);
-      }
-
+      await this.db.execAsync('COMMIT;');
       return result;
     } catch (error) {
-      if (isOuter) {
-        await this.db.execAsync('ROLLBACK;');
-      } else {
-        await this.db.execAsync(`ROLLBACK TO SAVEPOINT ${savepoint};`);
-        await this.db.execAsync(`RELEASE SAVEPOINT ${savepoint};`);
+      if (began) {
+        await this.db.execAsync('ROLLBACK;').catch(() => {});
+      }
+      throw error;
+    } finally {
+      this.txDepth = 0;
+      release();
+    }
+  }
+
+  private async runNestedTransaction<T>(fn: () => Promise<T>): Promise<T> {
+    const savepoint = `sp_${this.txDepth + 1}`;
+    this.txDepth += 1;
+    let created = false;
+    try {
+      await this.db.execAsync(`SAVEPOINT ${savepoint};`);
+      created = true;
+      const result = await fn();
+      await this.db.execAsync(`RELEASE SAVEPOINT ${savepoint};`);
+      return result;
+    } catch (error) {
+      if (created) {
+        await this.db.execAsync(`ROLLBACK TO SAVEPOINT ${savepoint};`).catch(() => {});
+        await this.db.execAsync(`RELEASE SAVEPOINT ${savepoint};`).catch(() => {});
       }
       throw error;
     } finally {

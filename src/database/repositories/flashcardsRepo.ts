@@ -117,6 +117,93 @@ export async function listFlashcards(
   return rows.map(mapFlashcard);
 }
 
+export async function countDueFlashcards(db: DatabaseAdapter, now: Date = new Date()): Promise<number> {
+  const row = await db.getFirstAsync<{ count: number }>(
+    `SELECT COUNT(*) AS count
+     FROM flashcards f
+     INNER JOIN review_states rs ON rs.card_id = f.id
+     WHERE f.deleted_at IS NULL AND rs.due_at <= ?`,
+    [now.toISOString()]
+  );
+  return row?.count ?? 0;
+}
+
+export async function countFlashcardsForNote(db: DatabaseAdapter, noteId: UUID): Promise<number> {
+  const row = await db.getFirstAsync<{ count: number }>(
+    'SELECT COUNT(*) AS count FROM flashcards WHERE deleted_at IS NULL AND note_id = ?',
+    [noteId]
+  );
+  return row?.count ?? 0;
+}
+
+export async function countReviewedToday(db: DatabaseAdapter, now: Date = new Date()): Promise<number> {
+  const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+  const row = await db.getFirstAsync<{ count: number }>(
+    'SELECT COUNT(*) AS count FROM review_logs WHERE reviewed_at >= ?',
+    [startOfDay]
+  );
+  return row?.count ?? 0;
+}
+
+export async function listDeletedFlashcards(db: DatabaseAdapter): Promise<Flashcard[]> {
+  const rows = await db.getAllAsync<FlashcardJoinedRow>(
+    `${BASE_CARD_SELECT} WHERE f.deleted_at IS NOT NULL ORDER BY f.deleted_at DESC LIMIT 100`
+  );
+  return rows.map(mapFlashcard);
+}
+
+export async function purgeDeletedFlashcards(db: DatabaseAdapter): Promise<void> {
+  await db.withTransactionAsync(async () => {
+    await db.runAsync('DELETE FROM flashcards WHERE deleted_at IS NOT NULL');
+  });
+}
+
+export async function createFlashcardsBatch(
+  db: DatabaseAdapter,
+  items: { front: string; back: string; cardType?: FlashcardType; noteId?: UUID | null }[],
+  scheduler: SpacedRepetitionScheduler = defaultScheduler
+): Promise<void> {
+  if (items.length === 0) return;
+  const ts = nowIso();
+  const now = new Date(ts);
+
+  await db.withTransactionAsync(async () => {
+    for (const item of items) {
+      const front = item.front.trim();
+      const back = item.back.trim();
+      if (!front || !back) continue;
+      const id = generateId();
+      const initialState = scheduler.createInitialState(id, now);
+      await db.runAsync(
+        `INSERT INTO flashcards (
+           id, note_id, collection_id, card_type, front, back, extra, tags_json, created_at, updated_at
+         ) VALUES (?, ?, NULL, ?, ?, ?, NULL, '[]', ?, ?)`,
+        [id, item.noteId ?? null, item.cardType ?? 'cloze', front, back, ts, ts]
+      );
+      await db.runAsync(
+        `INSERT INTO review_states (
+           card_id, due_at, stability, difficulty, elapsed_days,
+           scheduled_days, reps, lapses, state, last_review_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          initialState.dueAt,
+          initialState.stability,
+          initialState.difficulty,
+          initialState.elapsedDays,
+          initialState.scheduledDays,
+          initialState.reps,
+          initialState.lapses,
+          initialState.state,
+          initialState.lastReviewAt,
+          initialState.updatedAt,
+        ]
+      );
+      await recordOutboxMutation(db, 'flashcard', id, 'upsert', { id, front });
+    }
+  });
+}
+
 export async function getFlashcardById(
   db: DatabaseAdapter,
   id: UUID
@@ -251,6 +338,17 @@ export async function deleteFlashcard(db: DatabaseAdapter, id: UUID): Promise<vo
       [ts, ts, id]
     );
     await recordOutboxMutation(db, 'flashcard', id, 'delete', { id });
+  });
+}
+
+export async function restoreFlashcard(db: DatabaseAdapter, id: UUID): Promise<void> {
+  const ts = nowIso();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      'UPDATE flashcards SET deleted_at = NULL, updated_at = ? WHERE id = ?',
+      [ts, id]
+    );
+    await recordOutboxMutation(db, 'flashcard', id, 'upsert', { id, restoredAt: ts });
   });
 }
 

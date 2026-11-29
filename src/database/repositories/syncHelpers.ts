@@ -15,6 +15,12 @@ export async function recordOutboxMutation(
     [generateId(), entityType, entityId, operation, JSON.stringify(payload), ts]
   );
 
+  // Keep outbox bounded while offline-only so auto-saves never bloat SQLite
+  await db.runAsync(
+    `DELETE FROM sync_outbox
+     WHERE id NOT IN (SELECT id FROM sync_outbox ORDER BY created_at DESC LIMIT 200)`
+  );
+
   if (operation === 'delete') {
     await db.runAsync(
       `INSERT INTO deletion_tombstones (id, entity_type, entity_id, deleted_at)

@@ -1,13 +1,15 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Animated, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { ArrowLeft, CheckCircle2, Pencil } from 'lucide-react-native';
 import { useTheme } from '../../src/theme/ThemeProvider';
+import { CONTENT_MAX_WIDTH } from '../../src/theme/tokens';
 import { useAppStore } from '../../src/stores/useAppStore';
 import { getDatabase } from '../../src/database/client';
 import {
+  getFlashcardById,
   listFlashcards,
   recordFlashcardReview,
 } from '../../src/database/repositories/flashcardsRepo';
@@ -35,20 +37,61 @@ export default function ReviewSessionScreen() {
   const [index, setIndex] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
   const [completedCount, setCompletedCount] = useState(0);
+  const [revealAnim] = useState(() => new Animated.Value(0));
   const cardShownAt = useRef<number>(0);
 
   useEffect(() => {
+    if (revealed) {
+      revealAnim.setValue(0);
+      Animated.timing(revealAnim, {
+        toValue: 1,
+        duration: 180,
+        useNativeDriver: true,
+      }).start();
+    }
+  }, [revealed, revealAnim]);
+
+  useEffect(() => {
+    let mounted = true;
     (async () => {
       const db = await getDatabase();
       const due = await listFlashcards(db, { dueOnly: true });
+      if (!mounted) return;
       setQueue(due);
       setLoading(false);
       cardShownAt.current = getCurrentEpochMs();
     })();
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   const currentCard = queue[index] ?? null;
+
+  // Refresh the active card when returning from in-session Edit
+  useFocusEffect(
+    useCallback(() => {
+      const cardId = currentCard?.id;
+      if (!cardId) return;
+      let active = true;
+      (async () => {
+        const db = await getDatabase();
+        const fresh = await getFlashcardById(db, cardId);
+        if (!active) return;
+        if (!fresh) {
+          setQueue((prev) => prev.filter((c) => c.id !== cardId));
+          setRevealed(false);
+        } else {
+          setQueue((prev) => prev.map((c) => (c.id === cardId ? fresh : c)));
+        }
+      })();
+      return () => {
+        active = false;
+      };
+    }, [currentCard?.id])
+  );
 
   const previews = useMemo(() => {
     if (!currentCard) return null;
@@ -58,18 +101,23 @@ export default function ReviewSessionScreen() {
   }, [currentCard]);
 
   const handleRate = async (rating: ReviewRating) => {
-    if (!currentCard) return;
-    const nowMs = getCurrentEpochMs();
-    const durationMs = cardShownAt.current > 0 ? Math.max(0, nowMs - cardShownAt.current) : 0;
-    const db = await getDatabase();
-    await recordFlashcardReview(db, currentCard.id, rating, { reviewDurationMs: durationMs });
-    Haptics.selectionAsync().catch(() => {});
+    if (!currentCard || submitting) return;
+    setSubmitting(true);
+    try {
+      const nowMs = getCurrentEpochMs();
+      const durationMs = cardShownAt.current > 0 ? Math.max(0, nowMs - cardShownAt.current) : 0;
+      const db = await getDatabase();
+      await recordFlashcardReview(db, currentCard.id, rating, { reviewDurationMs: durationMs });
+      Haptics.selectionAsync().catch(() => {});
 
-    setCompletedCount((c) => c + 1);
-    bumpDataVersion();
-    setRevealed(false);
-    setIndex((i) => i + 1);
-    cardShownAt.current = getCurrentEpochMs();
+      setCompletedCount((c) => c + 1);
+      bumpDataVersion();
+      setRevealed(false);
+      setIndex((i) => i + 1);
+      cardShownAt.current = getCurrentEpochMs();
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const progressPct =
@@ -78,7 +126,7 @@ export default function ReviewSessionScreen() {
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]} edges={['top', 'bottom']}>
       <View style={styles.topBar}>
-        <Pressable onPress={() => router.back()} hitSlop={12}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Go back" onPress={() => router.back()} hitSlop={12}>
           <ArrowLeft size={22} color={colors.textPrimary} strokeWidth={1.75} />
         </Pressable>
         <AppText variant="caption" color="secondary" tabular>
@@ -143,7 +191,22 @@ export default function ReviewSessionScreen() {
                   Tap card to reveal
                 </AppText>
               ) : (
-                <View style={styles.answerBlock}>
+                <Animated.View
+                  style={[
+                    styles.answerBlock,
+                    {
+                      opacity: revealAnim,
+                      transform: [
+                        {
+                          translateY: revealAnim.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: [6, 0],
+                          }),
+                        },
+                      ],
+                    },
+                  ]}
+                >
                   <Divider style={{ marginVertical: 18 }} />
                   <AppText variant="caption" color="accent" style={styles.eyebrow}>
                     ANSWER
@@ -151,7 +214,7 @@ export default function ReviewSessionScreen() {
                   <AppText variant="body" color="primary" style={{ textAlign: 'center' }}>
                     {currentCard.back}
                   </AppText>
-                </View>
+                </Animated.View>
               )}
             </Card>
           </ScrollView>
@@ -178,6 +241,9 @@ export default function ReviewSessionScreen() {
                 return (
                   <Pressable
                     key={item.rating}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Rate ${item.label}`}
+                    disabled={submitting}
                     onPress={() => handleRate(item.rating)}
                     style={({ pressed }) => [
                       styles.ratingBtn,
@@ -192,11 +258,12 @@ export default function ReviewSessionScreen() {
                     <AppText
                       variant="label"
                       color={item.tone}
+                      numberOfLines={1}
                       style={{ fontWeight: '600' }}
                     >
                       {item.label}
                     </AppText>
-                    <AppText variant="caption" color="tertiary" tabular>
+                    <AppText variant="caption" color="tertiary" tabular numberOfLines={1}>
                       {preview ? formatIntervalDays(preview.scheduledDays) : '—'}
                     </AppText>
                   </Pressable>
@@ -218,6 +285,9 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 22,
     paddingVertical: 14,
+    width: '100%',
+    maxWidth: CONTENT_MAX_WIDTH,
+    alignSelf: 'center',
   },
   progressTrack: {
     height: 2,
@@ -236,6 +306,9 @@ const styles = StyleSheet.create({
     paddingBottom: 28,
     justifyContent: 'space-between',
     gap: 16,
+    width: '100%',
+    maxWidth: CONTENT_MAX_WIDTH,
+    alignSelf: 'center',
   },
   cardCenter: {
     flexGrow: 1,
@@ -248,6 +321,7 @@ const styles = StyleSheet.create({
     paddingVertical: 28,
     paddingHorizontal: 22,
     gap: 10,
+    elevation: 2,
   },
   eyebrow: {
     textAlign: 'center',

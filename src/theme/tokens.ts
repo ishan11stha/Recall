@@ -26,8 +26,8 @@ export const LIGHT_COLORS: ColorTokens = {
   surface: '#FFFFFF',
   surfaceSubtle: '#F1F1EE',
   textPrimary: '#202124',
-  textSecondary: '#777982',
-  textTertiary: '#9B9DA5',
+  textSecondary: '#5C5E66',
+  textTertiary: '#71747E',
   accent: '#6C63D9',
   accentSoft: '#EFEEFA',
   accentText: '#FFFFFF',
@@ -47,8 +47,8 @@ export const DARK_COLORS: ColorTokens = {
   surface: '#202024',
   surfaceSubtle: '#28282E',
   textPrimary: '#F4F4F5',
-  textSecondary: '#A0A0A8',
-  textTertiary: '#71717A',
+  textSecondary: '#A8A8B2',
+  textTertiary: '#8E8E98',
   accent: '#9991FF',
   accentSoft: '#2B2942',
   accentText: '#151518',
@@ -62,6 +62,8 @@ export const DARK_COLORS: ColorTokens = {
   warningSoft: '#352B1E',
   overlay: 'rgba(0, 0, 0, 0.65)',
 };
+
+export const CONTENT_MAX_WIDTH = 760;
 
 export const SPACING = {
   xs: 4,

@@ -36,9 +36,10 @@ export async function pickAndAttachPhoto(
 
     if (res.canceled || !res.assets[0]) return null;
     const asset = res.assets[0];
-    const fallbackName = source === 'camera' ? 'photo.jpg' : 'image.jpg';
-    const stored = await copyFileToPersistentStorage(asset.uri, asset.fileName ?? fallbackName);
-    const label = asset.fileName ?? (source === 'camera' ? 'photo.jpg' : 'image.jpg');
+    const stamp = Date.now().toString(36).slice(-5);
+    const fallbackName = source === 'camera' ? `photo-${stamp}.jpg` : `image-${stamp}.jpg`;
+    const label = asset.fileName?.trim() || fallbackName;
+    const stored = await copyFileToPersistentStorage(asset.uri, label);
     const db = await getDatabase();
     await createAttachment(db, {
       title: label,

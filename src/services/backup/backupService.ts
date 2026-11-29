@@ -51,30 +51,32 @@ const TABLE_NAMES = [
 ] as const;
 
 export async function exportDatabasePayload(db: DatabaseAdapter): Promise<BackupPayload> {
-  const schemaVersion = await getCurrentSchemaVersion(db);
+  return db.withTransactionAsync(async () => {
+    const schemaVersion = await getCurrentSchemaVersion(db);
 
-  const tables = {} as BackupPayload['tables'];
-  for (const name of TABLE_NAMES) {
-    tables[name] = await db.getAllAsync<Record<string, unknown>>(`SELECT * FROM ${name}`);
-  }
+    const tables = {} as BackupPayload['tables'];
+    for (const name of TABLE_NAMES) {
+      tables[name] = await db.getAllAsync<Record<string, unknown>>(`SELECT * FROM ${name}`);
+    }
 
-  const manifest: BackupManifest = {
-    app: 'RECALL',
-    backupFormatVersion: 1,
-    schemaVersion,
-    exportedAt: nowIso(),
-    counts: {
-      collections: tables.collections.length,
-      notes: tables.notes.length,
-      tags: tables.tags.length,
-      noteLinks: tables.note_links.length,
-      flashcards: tables.flashcards.length,
-      reviewLogs: tables.review_logs.length,
-      attachments: tables.attachments.length,
-    },
-  };
+    const manifest: BackupManifest = {
+      app: 'RECALL',
+      backupFormatVersion: 1,
+      schemaVersion,
+      exportedAt: nowIso(),
+      counts: {
+        collections: tables.collections.length,
+        notes: tables.notes.length,
+        tags: tables.tags.length,
+        noteLinks: tables.note_links.length,
+        flashcards: tables.flashcards.length,
+        reviewLogs: tables.review_logs.length,
+        attachments: tables.attachments.length,
+      },
+    };
 
-  return { manifest, tables };
+    return { manifest, tables };
+  });
 }
 
 export async function createBackupZipBase64(
@@ -113,16 +115,30 @@ export async function createBackupZipBase64(
   return { base64, manifest: payload.manifest };
 }
 
+const SAFE_SQL_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
+
+function sanitizeArchiveFilename(archivePath: string, fallbackId: string): string {
+  const base = archivePath.replace(/\\/g, '/').split('/').pop() ?? '';
+  const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '');
+  return cleaned.length > 0 ? cleaned.slice(0, 120) : `${fallbackId}.bin`;
+}
+
 async function insertTableRows(
   db: DatabaseAdapter,
-  tableName: string,
+  tableName: (typeof TABLE_NAMES)[number],
   rows: Record<string, unknown>[]
 ): Promise<void> {
-  if (!rows || rows.length === 0) return;
+  if (!Array.isArray(rows) || rows.length === 0) return;
 
   for (const row of rows) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
     const keys = Object.keys(row);
     if (keys.length === 0) continue;
+    for (const key of keys) {
+      if (!SAFE_SQL_IDENTIFIER.test(key)) {
+        throw new Error(`Invalid column identifier in backup: ${key}`);
+      }
+    }
     const placeholders = keys.map(() => '?').join(', ');
     const values = keys.map((k) => {
       const val = row[k];
@@ -154,19 +170,31 @@ export async function restoreFromBackupZipBase64(
   if (
     !parsed.manifest ||
     parsed.manifest.app !== 'RECALL' ||
-    parsed.manifest.backupFormatVersion !== BACKUP_FORMAT_VERSION
+    parsed.manifest.backupFormatVersion !== BACKUP_FORMAT_VERSION ||
+    !parsed.tables ||
+    typeof parsed.tables !== 'object'
   ) {
     throw new Error('Unsupported or corrupted RECALL backup format.');
   }
 
-  // Restore attachment files first if available
+  const currentSchemaVersion = await getCurrentSchemaVersion(db);
+  if (
+    typeof parsed.manifest.schemaVersion === 'number' &&
+    parsed.manifest.schemaVersion > currentSchemaVersion
+  ) {
+    throw new Error(
+      `Backup was created by a newer version of RECALL (schema v${parsed.manifest.schemaVersion}). Please update the app first.`
+    );
+  }
+
+  // Restore attachment files with sanitized filenames
   const restoredUris = new Map<string, string>();
   if (fileIO && parsed.attachmentFiles) {
     for (const [attId, archivePath] of Object.entries(parsed.attachmentFiles)) {
       const file = zip.file(archivePath);
       if (!file) continue;
       const b64 = await file.async('base64');
-      const filename = archivePath.split('/').pop() || `${attId}.bin`;
+      const filename = sanitizeArchiveFilename(archivePath, attId);
       const newUri = await fileIO.writeFileBase64(filename, b64);
       restoredUris.set(attId, newUri);
     }
@@ -181,11 +209,14 @@ export async function restoreFromBackupZipBase64(
   await db.execAsync('PRAGMA foreign_keys = OFF;');
   try {
     await db.withTransactionAsync(async () => {
-      // Clear tables in reverse dependency order
+      // Clear tables in reverse dependency order plus transient sync/search tables
       const deleteOrder = [...TABLE_NAMES].reverse();
       for (const table of deleteOrder) {
         await db.runAsync(`DELETE FROM ${table}`);
       }
+      await db.runAsync('DELETE FROM sync_outbox');
+      await db.runAsync('DELETE FROM deletion_tombstones');
+      await db.runAsync('DELETE FROM recent_searches');
 
       // Insert in parent-first dependency order
       await insertTableRows(db, 'collections', parsed.tables.collections ?? []);
@@ -208,10 +239,11 @@ export async function restoreFromBackupZipBase64(
 
   await rebuildSearchIndexes(db);
   const integrity = await checkDatabaseIntegrity(db);
+  const fkViolations = await db.getAllAsync<Record<string, unknown>>('PRAGMA foreign_key_check;');
 
   return {
     manifest: parsed.manifest,
-    integrityOk: integrity.ok,
+    integrityOk: integrity.ok && fkViolations.length === 0,
   };
 }
 

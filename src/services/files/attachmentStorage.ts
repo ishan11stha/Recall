@@ -51,6 +51,11 @@ export async function copyFileToPersistentStorage(
       ? copiedInfo.size
       : size;
 
+  if (copiedSize > MAX_ATTACHMENT_BYTES) {
+    await deletePersistentFile(targetUri);
+    throw new Error('File exceeds the 50 MB limit.');
+  }
+
   return { localUri: targetUri, fileSizeBytes: copiedSize };
 }
 
@@ -106,7 +111,13 @@ export const expoAttachmentFileIO: AttachmentFileIO = {
   },
   async writeFileBase64(filename: string, base64: string): Promise<string> {
     const dir = await ensureAttachmentsDirectory();
-    const targetUri = `${dir}${filename}`;
+    const safeName = filename
+      .replace(/\\/g, '/')
+      .split('/')
+      .pop()
+      ?.replace(/[^a-zA-Z0-9._-]/g, '_')
+      .replace(/^\.+/, '');
+    const targetUri = `${dir}${safeName || `${generateId()}.bin`}`;
     await FileSystem.writeAsStringAsync(targetUri, base64, {
       encoding: FileSystem.EncodingType.Base64,
     });

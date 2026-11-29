@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,10 +11,12 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { ArrowLeft, Trash2 } from 'lucide-react-native';
 import { useTheme } from '../../../src/theme/ThemeProvider';
+import { CONTENT_MAX_WIDTH } from '../../../src/theme/tokens';
 import { useAppStore } from '../../../src/stores/useAppStore';
 import { getDatabase } from '../../../src/database/client';
 import {
   createFlashcard,
+  createFlashcardsBatch,
   deleteFlashcard,
   getFlashcardById,
   updateFlashcard,
@@ -73,10 +74,16 @@ export default function FlashcardEditScreen() {
           noteId: params.noteId || null,
         });
       } else if (params.id) {
-        await updateFlashcard(db, params.id, { front, back });
+        await updateFlashcard(db, params.id, {
+          front,
+          back,
+          cardType: isCloze ? 'cloze' : 'basic',
+        });
       }
       bumpDataVersion();
       router.back();
+    } catch (err) {
+      Alert.alert('Save failed', err instanceof Error ? err.message : 'Unable to save card.');
     } finally {
       setSaving(false);
     }
@@ -86,16 +93,19 @@ export default function FlashcardEditScreen() {
     setSaving(true);
     try {
       const db = await getDatabase();
-      for (const item of cards) {
-        await createFlashcard(db, {
+      await createFlashcardsBatch(
+        db,
+        cards.map((item) => ({
           front: item.front,
           back: item.back,
           cardType: 'cloze',
           noteId: params.noteId || null,
-        });
-      }
+        }))
+      );
       bumpDataVersion();
       router.back();
+    } catch (err) {
+      Alert.alert('Save failed', err instanceof Error ? err.message : 'Unable to save cards.');
     } finally {
       setSaving(false);
     }
@@ -121,12 +131,12 @@ export default function FlashcardEditScreen() {
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]} edges={['top', 'bottom']}>
       <View style={styles.topBar}>
-        <Pressable onPress={() => router.back()} hitSlop={12}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Go back" onPress={() => router.back()} hitSlop={12}>
           <ArrowLeft size={22} color={colors.textPrimary} strokeWidth={1.75} />
         </Pressable>
         <AppText variant="h2">{isNew ? 'New Cards' : 'Edit Card'}</AppText>
         {!isNew ? (
-          <Pressable onPress={handleDelete} hitSlop={12}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Delete card" onPress={handleDelete} hitSlop={12}>
             <Trash2 size={19} color={colors.danger} strokeWidth={1.75} />
           </Pressable>
         ) : (
@@ -134,7 +144,7 @@ export default function FlashcardEditScreen() {
         )}
       </View>
 
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           {isNew ? (
             <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -180,6 +190,23 @@ export default function FlashcardEditScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 22, paddingVertical: 14 },
-  content: { paddingHorizontal: 22, paddingTop: 8, paddingBottom: 40, gap: 16 },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 22,
+    paddingVertical: 14,
+    width: '100%',
+    maxWidth: CONTENT_MAX_WIDTH,
+    alignSelf: 'center',
+  },
+  content: {
+    paddingHorizontal: 22,
+    paddingTop: 8,
+    paddingBottom: 40,
+    gap: 16,
+    width: '100%',
+    maxWidth: CONTENT_MAX_WIDTH,
+    alignSelf: 'center',
+  },
 });

@@ -45,5 +45,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 24,
     gap: 12,
+    backgroundColor: '#F8F8F6',
   },
 });

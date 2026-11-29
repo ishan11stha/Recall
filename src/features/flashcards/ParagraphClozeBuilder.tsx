@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, Pressable, StyleSheet, View } from 'react-native';
-import { RefreshCw, X } from 'lucide-react-native';
+import { X } from 'lucide-react-native';
 import { useTheme } from '../../theme/ThemeProvider';
 import {
   generateClozeDraftsFromParagraph,
@@ -8,7 +8,7 @@ import {
   toggleDraftTokenBlank,
   type ClozeCardDraft,
 } from './clozeGenerator';
-import { AppText, Button, Card, Chip, Input } from '../../components/ui';
+import { AppText, Button, Card, Input } from '../../components/ui';
 
 interface ParagraphClozeBuilderProps {
   initialParagraph?: string;
@@ -33,7 +33,6 @@ export function ParagraphClozeBuilder({
 }: ParagraphClozeBuilderProps) {
   const { colors, radius } = useTheme();
   const [paragraph, setParagraph] = useState(initialParagraph);
-  const [blanksPerSentence, setBlanksPerSentence] = useState<1 | 2>(1);
   const [drafts, setDrafts] = useState<ClozeCardDraft[]>(() =>
     initialParagraph ? generateClozeDraftsFromParagraph(initialParagraph, 1) : []
   );
@@ -45,10 +44,10 @@ export function ParagraphClozeBuilder({
         setDrafts([]);
         return;
       }
-      setDrafts(generateClozeDraftsFromParagraph(paragraph, blanksPerSentence));
+      setDrafts(generateClozeDraftsFromParagraph(paragraph, 1));
     }, 220);
     return () => clearTimeout(timer);
-  }, [paragraph, blanksPerSentence]);
+  }, [paragraph]);
 
   const handleSave = async () => {
     const valid = drafts
@@ -74,32 +73,6 @@ export function ParagraphClozeBuilder({
         textAlignVertical="top"
         style={{ minHeight: 120 }}
       />
-
-      <View style={styles.controlsRow}>
-        <View style={{ flexDirection: 'row', gap: 6 }}>
-          <Chip
-            label="1 blank / sentence"
-            selected={blanksPerSentence === 1}
-            onPress={() => setBlanksPerSentence(1)}
-          />
-          <Chip
-            label="2 blanks"
-            selected={blanksPerSentence === 2}
-            onPress={() => setBlanksPerSentence(2)}
-          />
-        </View>
-        {drafts.length > 0 ? (
-          <Pressable
-            accessibilityLabel="Reset auto blanks"
-            onPress={() =>
-              setDrafts(generateClozeDraftsFromParagraph(paragraph, blanksPerSentence))
-            }
-            hitSlop={8}
-          >
-            <RefreshCw size={15} color={colors.textSecondary} />
-          </Pressable>
-        ) : null}
-      </View>
 
       {drafts.length > 0 ? (
         <View style={{ gap: 10 }}>
@@ -177,12 +150,6 @@ export function ParagraphClozeBuilder({
 }
 
 const styles = StyleSheet.create({
-  controlsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
   draftHeader: {
     flexDirection: 'row',
     alignItems: 'center',

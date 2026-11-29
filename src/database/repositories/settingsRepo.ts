@@ -28,13 +28,6 @@ export async function setSettingValue(
   );
 }
 
-export async function deleteSettingValue(
-  db: DatabaseAdapter,
-  key: string
-): Promise<void> {
-  await db.runAsync('DELETE FROM settings WHERE key = ?', [key]);
-}
-
 export async function loadAppSettings(db: DatabaseAdapter): Promise<AppSettings> {
   const rows = await db.getAllAsync<{ key: string; value: string }>(
     'SELECT key, value FROM settings'

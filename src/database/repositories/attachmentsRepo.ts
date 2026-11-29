@@ -1,5 +1,5 @@
 import type { DatabaseAdapter } from '../adapter';
-import type { Attachment, AttachmentType, Note, NoteType, UUID } from '../../types/models';
+import type { Attachment, AttachmentType, UUID } from '../../types/models';
 import { generateId, nowIso } from '../../utils/id';
 import { recordOutboxMutation } from './syncHelpers';
 
@@ -140,54 +140,6 @@ export async function createAttachment(
   return created;
 }
 
-export async function linkAttachmentToNote(
-  db: DatabaseAdapter,
-  attachmentId: UUID,
-  noteId: UUID
-): Promise<void> {
-  await db.runAsync(
-    'INSERT OR IGNORE INTO attachment_notes (attachment_id, note_id, created_at) VALUES (?, ?, ?)',
-    [attachmentId, noteId, nowIso()]
-  );
-}
-
-export async function unlinkAttachmentFromNote(
-  db: DatabaseAdapter,
-  attachmentId: UUID,
-  noteId: UUID
-): Promise<void> {
-  await db.runAsync(
-    'DELETE FROM attachment_notes WHERE attachment_id = ? AND note_id = ?',
-    [attachmentId, noteId]
-  );
-}
-
-export async function getNotesLinkedToAttachment(
-  db: DatabaseAdapter,
-  attachmentId: UUID
-): Promise<Pick<Note, 'id' | 'title' | 'noteType' | 'updatedAt'>[]> {
-  const rows = await db.getAllAsync<{
-    id: string;
-    title: string;
-    note_type: string;
-    updated_at: string;
-  }>(
-    `SELECT n.id, n.title, n.note_type, n.updated_at
-     FROM notes n
-     INNER JOIN attachment_notes an ON an.note_id = n.id
-     WHERE an.attachment_id = ? AND n.deleted_at IS NULL
-     ORDER BY n.updated_at DESC`,
-    [attachmentId]
-  );
-
-  return rows.map((r) => ({
-    id: r.id,
-    title: r.title,
-    noteType: r.note_type as NoteType,
-    updatedAt: r.updated_at,
-  }));
-}
-
 export async function deleteAttachment(db: DatabaseAdapter, id: UUID): Promise<Attachment | null> {
   const existing = await getAttachmentById(db, id);
   if (!existing) return null;
@@ -203,16 +155,4 @@ export async function deleteAttachment(db: DatabaseAdapter, id: UUID): Promise<A
   });
 
   return existing;
-}
-
-export async function getStorageSummary(
-  db: DatabaseAdapter
-): Promise<{ attachmentCount: number; totalAttachmentBytes: number }> {
-  const row = await db.getFirstAsync<{ count: number; total_bytes: number | null }>(
-    'SELECT COUNT(*) AS count, SUM(file_size_bytes) AS total_bytes FROM attachments WHERE deleted_at IS NULL'
-  );
-  return {
-    attachmentCount: row?.count ?? 0,
-    totalAttachmentBytes: row?.total_bytes ?? 0,
-  };
 }

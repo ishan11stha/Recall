@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import {
   Bold,
   Camera,
@@ -42,7 +42,21 @@ const PRIMARY_ACTIONS: { key: FormatAction['key']; label: string; Icon: typeof C
   { key: 'quote', label: 'Quote', Icon: Quote },
 ];
 
+export interface ActiveFormats {
+  check?: boolean;
+  heading?: boolean;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  highlight?: boolean;
+  bullet?: boolean;
+  quote?: boolean;
+  colorKey?: TextColorKey;
+}
+
 interface MarkdownToolbarProps {
+  activeFormats?: ActiveFormats;
   onApply: (action: FormatAction) => void;
   onApplyColor?: (color: TextColorKey) => void;
   onCapturePhoto?: () => void;
@@ -51,6 +65,7 @@ interface MarkdownToolbarProps {
 }
 
 export function MarkdownToolbar({
+  activeFormats,
   onApply,
   onApplyColor,
   onCapturePhoto,
@@ -80,79 +95,121 @@ export function MarkdownToolbar({
           ]}
         >
           <View style={styles.swatchGroup}>
-            {swatches.map((sw) => (
-              <Pressable
-                key={sw.key}
-                accessibilityLabel={sw.label}
-                onPress={() => {
-                  onApplyColor?.(sw.key);
-                  setPaletteOpen(false);
-                }}
-                hitSlop={6}
-                style={[
-                  styles.swatch,
-                  { backgroundColor: sw.hex, borderColor: colors.border },
-                ]}
-              />
-            ))}
+            {swatches.map((sw) => {
+              const isSelected = (activeFormats?.colorKey ?? 'default') === sw.key;
+              return (
+                <Pressable
+                  key={sw.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={sw.label}
+                  onPress={() => {
+                    onApplyColor?.(sw.key);
+                    setPaletteOpen(false);
+                  }}
+                  hitSlop={6}
+                  style={[
+                    styles.swatch,
+                    {
+                      backgroundColor: sw.hex,
+                      borderColor: isSelected ? colors.accent : colors.border,
+                      borderWidth: isSelected ? 2.5 : 1,
+                    },
+                  ]}
+                />
+              );
+            })}
           </View>
 
           <View style={[styles.sep, { backgroundColor: colors.border }]} />
 
           <View style={styles.extraGroup}>
             <Pressable
+              accessibilityRole="button"
               accessibilityLabel="Highlight"
               onPress={() => {
                 onApply({ key: 'highlight' });
                 setPaletteOpen(false);
               }}
               hitSlop={4}
-              style={[styles.btn, { borderRadius: radius.sm }]}
+              style={[
+                styles.btn,
+                {
+                  borderRadius: radius.sm,
+                  backgroundColor: activeFormats?.highlight ? colors.warningSoft : 'transparent',
+                },
+              ]}
             >
               <Highlighter size={16} color={colors.warning} strokeWidth={1.8} />
             </Pressable>
             <Pressable
+              accessibilityRole="button"
               accessibilityLabel="Strikethrough"
               onPress={() => {
                 onApply({ key: 'strike' });
                 setPaletteOpen(false);
               }}
               hitSlop={4}
-              style={[styles.btn, { borderRadius: radius.sm }]}
+              style={[
+                styles.btn,
+                {
+                  borderRadius: radius.sm,
+                  backgroundColor: activeFormats?.strike ? colors.accentSoft : 'transparent',
+                },
+              ]}
             >
-              <Strikethrough size={16} color={colors.textPrimary} strokeWidth={1.8} />
+              <Strikethrough
+                size={16}
+                color={activeFormats?.strike ? colors.accent : colors.textPrimary}
+                strokeWidth={1.8}
+              />
             </Pressable>
           </View>
         </View>
       ) : null}
 
-      {/* Main Single-Row Compact Toolbar */}
+      {/* Main Single-Row Compact Scrollable Toolbar (never clips on compact Android widths) */}
       <View
         style={[
           styles.wrapper,
           { backgroundColor: colors.surface, borderTopColor: colors.border },
         ]}
       >
-        {PRIMARY_ACTIONS.map(({ Icon, label, key }) => (
-          <Pressable
-            key={key}
-            accessibilityLabel={label}
-            onPress={() => onApply({ key })}
-            hitSlop={3}
-            style={({ pressed }) => [
-              styles.btn,
-              {
-                backgroundColor: pressed ? colors.accentSoft : 'transparent',
-                borderRadius: radius.sm,
-              },
-            ]}
-          >
-            <Icon size={16} color={colors.textPrimary} strokeWidth={1.8} />
-          </Pressable>
-        ))}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="always"
+          contentContainerStyle={styles.scrollRow}
+        >
+        {PRIMARY_ACTIONS.map(({ Icon, label, key }) => {
+          const isActive = Boolean(activeFormats?.[key]);
+          return (
+            <Pressable
+              key={key}
+              accessibilityRole="button"
+              accessibilityLabel={label}
+              accessibilityState={{ selected: isActive }}
+              onPress={() => onApply({ key })}
+              hitSlop={3}
+              style={({ pressed }) => [
+                styles.btn,
+                {
+                  backgroundColor: isActive || pressed ? colors.accentSoft : 'transparent',
+                  borderRadius: radius.sm,
+                },
+              ]}
+            >
+              <Icon
+                size={16}
+                color={isActive ? colors.accent : colors.textPrimary}
+                strokeWidth={isActive ? 2.2 : 1.8}
+              />
+            </Pressable>
+          );
+        })}
 
         {onApplyColor ? (
           <Pressable
+            accessibilityRole="button"
             accessibilityLabel="Text color and highlight"
             onPress={() => setPaletteOpen((o) => !o)}
             hitSlop={3}
@@ -160,14 +217,25 @@ export function MarkdownToolbar({
               styles.btn,
               {
                 backgroundColor:
-                  paletteOpen || pressed ? colors.accentSoft : 'transparent',
+                  paletteOpen ||
+                  pressed ||
+                  Boolean(activeFormats?.highlight) ||
+                  Boolean(activeFormats?.strike) ||
+                  (activeFormats?.colorKey && activeFormats.colorKey !== 'default')
+                    ? colors.accentSoft
+                    : 'transparent',
                 borderRadius: radius.sm,
               },
             ]}
           >
             <Palette
               size={16}
-              color={paletteOpen ? colors.accent : colors.textPrimary}
+              color={
+                paletteOpen ||
+                (activeFormats?.colorKey && activeFormats.colorKey !== 'default')
+                  ? colors.accent
+                  : colors.textPrimary
+              }
               strokeWidth={1.8}
             />
           </Pressable>
@@ -216,6 +284,7 @@ export function MarkdownToolbar({
             <Paperclip size={16} color={colors.accent} strokeWidth={1.8} />
           </Pressable>
         ) : null}
+        </ScrollView>
       </View>
     </View>
   );
@@ -247,16 +316,21 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   wrapper: {
-    height: 44,
+    height: 46,
     borderTopWidth: 1,
+    justifyContent: 'center',
+  },
+  scrollRow: {
+    flexGrow: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-evenly',
-    paddingHorizontal: 4,
+    paddingHorizontal: 6,
+    gap: 2,
   },
   btn: {
-    width: 30,
-    height: 32,
+    width: 32,
+    height: 34,
     alignItems: 'center',
     justifyContent: 'center',
   },

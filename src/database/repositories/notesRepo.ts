@@ -1,5 +1,5 @@
 import type { DatabaseAdapter } from '../adapter';
-import type { Note, NoteRevision, NoteTemplate, NoteType, UUID } from '../../types/models';
+import type { Note, NoteRevision, NoteType, UUID } from '../../types/models';
 import {
   computeReadingTimeMinutes,
   computeWordCount,
@@ -200,6 +200,37 @@ export async function getNoteById(db: DatabaseAdapter, id: UUID): Promise<Note |
   return note;
 }
 
+export async function findNoteIdByTitle(db: DatabaseAdapter, title: string): Promise<UUID | null> {
+  const row = await db.getFirstAsync<{ id: string }>(
+    'SELECT id FROM notes WHERE deleted_at IS NULL AND LOWER(title) = LOWER(?) LIMIT 1',
+    [title.trim()]
+  );
+  return row?.id ?? null;
+}
+
+export async function findNoteIdsByTitles(
+  db: DatabaseAdapter,
+  titles: string[]
+): Promise<Map<string, UUID>> {
+  const normalized = Array.from(new Set(titles.map((t) => t.trim().toLowerCase()).filter(Boolean)));
+  const result = new Map<string, UUID>();
+  if (normalized.length === 0) return result;
+
+  const placeholders = normalized.map(() => '?').join(', ');
+  const rows = await db.getAllAsync<{ id: string; lower_title: string }>(
+    `SELECT id, LOWER(title) AS lower_title
+     FROM notes
+     WHERE deleted_at IS NULL AND LOWER(title) IN (${placeholders})`,
+    normalized
+  );
+  for (const row of rows) {
+    if (!result.has(row.lower_title)) {
+      result.set(row.lower_title, row.id);
+    }
+  }
+  return result;
+}
+
 export interface CreateNoteInput {
   title: string;
   content?: string;
@@ -304,8 +335,7 @@ export async function updateNote(
   const ts = nowIso();
 
   const contentChangedSignificantly =
-    patch.saveRevision &&
-    (existing.title !== title || Math.abs(existing.content.length - content.length) >= 12 || existing.content !== content);
+    patch.saveRevision && (existing.title !== title || existing.content !== content);
 
   await db.withTransactionAsync(async () => {
     if (contentChangedSignificantly) {
@@ -384,10 +414,9 @@ export async function restoreNote(db: DatabaseAdapter, id: UUID): Promise<void> 
   });
 }
 
-export async function permanentlyDeleteNote(db: DatabaseAdapter, id: UUID): Promise<void> {
+export async function purgeDeletedNotes(db: DatabaseAdapter): Promise<void> {
   await db.withTransactionAsync(async () => {
-    await db.runAsync('DELETE FROM notes WHERE id = ?', [id]);
-    await recordOutboxMutation(db, 'note', id, 'delete', { id, permanent: true });
+    await db.runAsync('DELETE FROM notes WHERE deleted_at IS NOT NULL');
   });
 }
 
@@ -429,55 +458,4 @@ export async function restoreNoteRevision(
     content: rev.content,
     saveRevision: true,
   });
-}
-
-// --- Note Templates ---
-
-export async function listNoteTemplates(db: DatabaseAdapter): Promise<NoteTemplate[]> {
-  const rows = await db.getAllAsync<{
-    id: string;
-    name: string;
-    note_type: string;
-    content_template: string;
-    created_at: string;
-    updated_at: string;
-  }>('SELECT * FROM note_templates ORDER BY name COLLATE NOCASE ASC');
-
-  return rows.map((r) => ({
-    id: r.id,
-    name: r.name,
-    noteType: r.note_type as NoteType,
-    contentTemplate: r.content_template,
-    createdAt: r.created_at,
-    updatedAt: r.updated_at,
-  }));
-}
-
-export async function createNoteTemplate(
-  db: DatabaseAdapter,
-  input: { name: string; noteType: NoteType; contentTemplate: string }
-): Promise<NoteTemplate> {
-  const id = generateId();
-  const ts = nowIso();
-  const name = input.name.trim();
-  if (!name) throw new Error('Template name is required.');
-
-  await db.runAsync(
-    `INSERT INTO note_templates (id, name, note_type, content_template, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [id, name, input.noteType, input.contentTemplate, ts, ts]
-  );
-
-  return {
-    id,
-    name,
-    noteType: input.noteType,
-    contentTemplate: input.contentTemplate,
-    createdAt: ts,
-    updatedAt: ts,
-  };
-}
-
-export async function deleteNoteTemplate(db: DatabaseAdapter, id: UUID): Promise<void> {
-  await db.runAsync('DELETE FROM note_templates WHERE id = ?', [id]);
 }

@@ -33,12 +33,6 @@ export function nowIso(): ISODateString {
   return new Date().toISOString();
 }
 
-export function startOfTodayUtcIso(): ISODateString {
-  const now = new Date();
-  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
-  return start.toISOString();
-}
-
 export function computeWordCount(text: string): number {
   const trimmed = text.trim();
   if (!trimmed) return 0;
@@ -71,14 +65,6 @@ export function formatRelativeDate(iso: ISODateString | null | undefined): strin
   });
 }
 
-export function formatFullDate(date: Date = new Date()): string {
-  return date.toLocaleDateString(undefined, {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-  });
-}
-
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB'];
@@ -105,11 +91,13 @@ export function formatIntervalDays(days: number): string {
   return `${(days / 365).toFixed(1)}y`;
 }
 
-export function getGreeting(date: Date = new Date()): string {
-  const hour = date.getHours();
-  if (hour < 12) return 'Good morning';
-  if (hour < 17) return 'Good afternoon';
-  return 'Good evening';
+export function isSafeExternalUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:';
+  } catch {
+    return false;
+  }
 }
 
 export function sanitizeFtsQuery(raw: string): string {

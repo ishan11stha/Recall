@@ -1,4 +1,4 @@
-This is an Expo/React Native mobile application. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
+This is an **Android-only** Expo/React Native mobile application (`platforms: ["android"]`). Prioritize Android-first patterns, native ergonomics, performance, and lean APK/AAB builds.
 
 ## Expo has changed — do not trust your training data
 

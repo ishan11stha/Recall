@@ -39,16 +39,19 @@ export async function getOrCreateTag(db: DatabaseAdapter, rawName: string): Prom
   const name = normalizeTagName(rawName);
   if (!name) throw new Error('Tag name cannot be empty.');
 
-  const existing = await db.getFirstAsync<TagRow>(
+  const id = generateId();
+  const ts = nowIso();
+  await db.runAsync('INSERT OR IGNORE INTO tags (id, name, created_at) VALUES (?, ?, ?)', [
+    id,
+    name,
+    ts,
+  ]);
+  const row = await db.getFirstAsync<TagRow>(
     'SELECT * FROM tags WHERE name = ? COLLATE NOCASE',
     [name]
   );
-  if (existing) return mapTag(existing);
-
-  const id = generateId();
-  const ts = nowIso();
-  await db.runAsync('INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?)', [id, name, ts]);
-  return { id, name, createdAt: ts, noteCount: 0 };
+  if (!row) throw new Error('Failed to resolve tag.');
+  return mapTag(row);
 }
 
 export async function getTagsForNote(db: DatabaseAdapter, noteId: UUID): Promise<Tag[]> {
@@ -84,11 +87,4 @@ export async function setTagsForNote(
   });
 
   return getTagsForNote(db, noteId);
-}
-
-export async function deleteUnusedTags(db: DatabaseAdapter): Promise<number> {
-  const res = await db.runAsync(
-    'DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM note_tags)'
-  );
-  return res.changes;
 }

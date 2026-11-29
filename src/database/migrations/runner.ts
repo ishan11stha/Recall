@@ -1,10 +1,13 @@
 import type { DatabaseAdapter } from '../adapter';
-import { ALL_MIGRATIONS, type Migration } from './001_initial_schema';
+import { ALL_MIGRATIONS as INITIAL_MIGRATIONS, type Migration } from './001_initial_schema';
+import { MIGRATION_002 } from './002_performance_indexes';
 import { nowIso } from '../../utils/id';
+
+const DEFAULT_MIGRATIONS: Migration[] = [...INITIAL_MIGRATIONS, MIGRATION_002];
 
 export async function runMigrations(
   db: DatabaseAdapter,
-  migrations: Migration[] = ALL_MIGRATIONS
+  migrations: Migration[] = DEFAULT_MIGRATIONS
 ): Promise<number> {
   await db.execAsync('PRAGMA foreign_keys = ON;');
   await db.execAsync(`

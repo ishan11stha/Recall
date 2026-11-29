@@ -5,7 +5,11 @@ import type {
   SearchFilters,
   SearchResultItem,
 } from '../../types/models';
-import { generateId, nowIso, sanitizeFtsQuery } from '../../utils/id';
+import { sanitizeFtsQuery } from '../../utils/id';
+
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
 
 export interface SearchProvider {
   readonly id: string;
@@ -73,7 +77,7 @@ export class Fts5SearchProvider implements SearchProvider {
       rank: number;
     }>(
       `SELECT n.id, n.title, n.note_type, c.name AS collection_name, n.updated_at,
-         snippet(notes_fts, 2, '[[', ']]', '…', 18) AS snippet,
+         snippet(notes_fts, -1, '[[', ']]', '…', 18) AS snippet,
          bm25(notes_fts) AS rank
        FROM notes_fts
        INNER JOIN notes n ON n.id = notes_fts.note_id
@@ -101,9 +105,13 @@ export class Fts5SearchProvider implements SearchProvider {
     }
 
     // 2. Also match notes by tag name if not already in FTS results
-    const tagLike = `%${trimmed.toLowerCase()}%`;
-    const tagNoteConditions = ['n.deleted_at IS NULL', 'LOWER(t.name) LIKE ?'];
+    const tagLike = `%${escapeLikePattern(trimmed.toLowerCase())}%`;
+    const tagNoteConditions = ['n.deleted_at IS NULL', "LOWER(t.name) LIKE ? ESCAPE '\\'"];
     const tagNoteParams: (string | number)[] = [tagLike];
+    if (filters.tagId) {
+      tagNoteConditions.push('t.id = ?');
+      tagNoteParams.push(filters.tagId);
+    }
     if (filters.collectionId) {
       tagNoteConditions.push('n.collection_id = ?');
       tagNoteParams.push(filters.collectionId);
@@ -160,7 +168,7 @@ export class Fts5SearchProvider implements SearchProvider {
       }>(
         `SELECT id, name, description, updated_at
          FROM collections
-         WHERE deleted_at IS NULL AND (LOWER(name) LIKE ? OR LOWER(COALESCE(description, '')) LIKE ?)
+         WHERE deleted_at IS NULL AND (LOWER(name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(description, '')) LIKE ? ESCAPE '\\')
          ORDER BY name ASC
          LIMIT 10`,
         [tagLike, tagLike]
@@ -196,7 +204,7 @@ export class Fts5SearchProvider implements SearchProvider {
         rank: number;
       }>(
         `SELECT a.id, a.title, a.file_type, a.updated_at,
-           snippet(attachments_fts, 1, '[[', ']]', '…', 14) AS snippet,
+           snippet(attachments_fts, -1, '[[', ']]', '…', 14) AS snippet,
            bm25(attachments_fts) AS rank
          FROM attachments_fts
          INNER JOIN attachments a ON a.id = attachments_fts.attachment_id
@@ -251,55 +259,6 @@ export class UniversalSearchService {
       }
     }
     return Array.from(best.values()).sort((a, b) => a.rank - b.rank);
-  }
-
-  async getSuggestions(db: DatabaseAdapter, prefix: string): Promise<string[]> {
-    const clean = prefix.trim();
-    if (clean.length < 2) return [];
-    const like = `%${clean.toLowerCase()}%`;
-
-    const [notes, tags, cols] = await Promise.all([
-      db.getAllAsync<{ label: string }>(
-        'SELECT title AS label FROM notes WHERE deleted_at IS NULL AND LOWER(title) LIKE ? ORDER BY updated_at DESC LIMIT 5',
-        [like]
-      ),
-      db.getAllAsync<{ label: string }>(
-        'SELECT name AS label FROM tags WHERE LOWER(name) LIKE ? ORDER BY name ASC LIMIT 4',
-        [like]
-      ),
-      db.getAllAsync<{ label: string }>(
-        'SELECT name AS label FROM collections WHERE deleted_at IS NULL AND LOWER(name) LIKE ? ORDER BY name ASC LIMIT 3',
-        [like]
-      ),
-    ]);
-
-    return Array.from(new Set([...notes, ...tags, ...cols].map((r) => r.label))).slice(0, 8);
-  }
-
-  async recordRecentSearch(db: DatabaseAdapter, query: string): Promise<void> {
-    const clean = query.trim();
-    if (clean.length < 2) return;
-    await db.runAsync(
-      `INSERT INTO recent_searches (id, query, searched_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(query) DO UPDATE SET searched_at = excluded.searched_at`,
-      [generateId(), clean, nowIso()]
-    );
-    await db.runAsync(
-      `DELETE FROM recent_searches
-       WHERE id NOT IN (SELECT id FROM recent_searches ORDER BY searched_at DESC LIMIT 12)`
-    );
-  }
-
-  async getRecentSearches(db: DatabaseAdapter): Promise<string[]> {
-    const rows = await db.getAllAsync<{ query: string }>(
-      'SELECT query FROM recent_searches ORDER BY searched_at DESC LIMIT 10'
-    );
-    return rows.map((r) => r.query);
-  }
-
-  async clearRecentSearches(db: DatabaseAdapter): Promise<void> {
-    await db.runAsync('DELETE FROM recent_searches');
   }
 }
 

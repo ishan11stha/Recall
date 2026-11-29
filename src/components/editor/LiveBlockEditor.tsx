@@ -7,15 +7,31 @@ import {
   View,
   type TextStyle,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { FileText, X } from 'lucide-react-native';
 import { useTheme } from '../../theme/ThemeProvider';
 import type { Attachment } from '../../types/models';
 import { formatBytes } from '../../utils/id';
 import { AppText } from '../ui/AppText';
 import { MarkdownRenderer } from './MarkdownRenderer';
-import type { FormatAction, TextColorKey } from './MarkdownToolbar';
+import {
+  applyColorToLine,
+  applyLiveFormatToLine,
+  getActiveLineFormats,
+  parseLine,
+  serializeLine,
+  type ActiveLineFormatState,
+  type LiveFormatCommand,
+  type ParsedLine,
+} from './blockLineCodec';
 
-export type LiveFormatCommand = FormatAction['key'];
+export {
+  applyColorToLine,
+  applyLiveFormatToLine,
+  getActiveLineFormats,
+  type ActiveLineFormatState,
+  type LiveFormatCommand,
+};
 
 interface LiveBlockEditorProps {
   content: string;
@@ -26,256 +42,7 @@ interface LiveBlockEditorProps {
   onOpenWikilink: (title: string) => void;
   onOpenLink: (url: string) => void;
   onRemoveAttachmentByTitle?: (title: string) => void;
-}
-
-type BlockKind = 'image' | 'file' | 'check' | 'heading' | 'bullet' | 'quote' | 'paragraph';
-
-interface ParsedLine {
-  kind: BlockKind;
-  text: string;
-  checked?: boolean;
-  isBold?: boolean;
-  isItalic?: boolean;
-  isUnderline?: boolean;
-  isStrike?: boolean;
-  isHighlight?: boolean;
-  colorKey?: TextColorKey;
-  uri?: string;
-  attachment?: Attachment;
-  headingLevel?: 1 | 2 | 3;
-}
-
-function unwrapInlineWrappers(raw: string): {
-  text: string;
-  isBold?: boolean;
-  isItalic?: boolean;
-  isUnderline?: boolean;
-  isStrike?: boolean;
-  isHighlight?: boolean;
-  colorKey?: TextColorKey;
-} {
-  let cur = raw;
-  let isBold = false;
-  let isItalic = false;
-  let isUnderline = false;
-  let isStrike = false;
-  let isHighlight = false;
-  let colorKey: TextColorKey | undefined;
-
-  // Unwrap nested style tags in deterministic order (outermost -> innermost)
-  let changed = true;
-  while (changed) {
-    changed = false;
-    const colorMatch = cur.match(/^<c:(accent|green|amber|red|muted)>([\s\S]*)<\/c>$/);
-    if (colorMatch) {
-      colorKey = colorMatch[1] as TextColorKey;
-      cur = colorMatch[2];
-      changed = true;
-      continue;
-    }
-    if (cur.startsWith('==') && cur.endsWith('==') && cur.length > 4) {
-      isHighlight = true;
-      cur = cur.slice(2, -2);
-      changed = true;
-      continue;
-    }
-    if (cur.startsWith('~~') && cur.endsWith('~~') && cur.length > 4) {
-      isStrike = true;
-      cur = cur.slice(2, -2);
-      changed = true;
-      continue;
-    }
-    if (cur.startsWith('<u>') && cur.endsWith('</u>') && cur.length > 7) {
-      isUnderline = true;
-      cur = cur.slice(3, -4);
-      changed = true;
-      continue;
-    }
-    if (cur.startsWith('***') && cur.endsWith('***') && cur.length > 6) {
-      isBold = true;
-      isItalic = true;
-      cur = cur.slice(3, -3);
-      changed = true;
-      continue;
-    }
-    if (cur.startsWith('**') && cur.endsWith('**') && cur.length > 4 && !cur.slice(2, -2).includes('**')) {
-      isBold = true;
-      cur = cur.slice(2, -2);
-      changed = true;
-      continue;
-    }
-    if (cur.startsWith('*') && cur.endsWith('*') && cur.length > 2 && !cur.slice(1, -1).includes('*')) {
-      isItalic = true;
-      cur = cur.slice(1, -1);
-      changed = true;
-    }
-  }
-
-  return { text: cur, isBold, isItalic, isUnderline, isStrike, isHighlight, colorKey };
-}
-
-function wrapInlineStyles(parsed: ParsedLine): string {
-  let out = parsed.text;
-  if (!out) return '';
-  if (parsed.isBold && parsed.isItalic) out = `***${out}***`;
-  else if (parsed.isBold) out = `**${out}**`;
-  else if (parsed.isItalic) out = `*${out}*`;
-  if (parsed.isUnderline) out = `<u>${out}</u>`;
-  if (parsed.isStrike) out = `~~${out}~~`;
-  if (parsed.isHighlight) out = `==${out}==`;
-  if (parsed.colorKey && parsed.colorKey !== 'default') {
-    out = `<c:${parsed.colorKey}>${out}</c>`;
-  }
-  return out;
-}
-
-function parseLine(raw: string, attachments: Attachment[]): ParsedLine {
-  const trimmed = raw.trim();
-
-  const embedMatch = trimmed.match(/^!\[\[([^[\]]+)\]\]$/);
-  if (embedMatch) {
-    const target = embedMatch[1].trim();
-    const att = attachments.find((a) => a.title.toLowerCase() === target.toLowerCase());
-    if (att?.localUri) {
-      const isImg = att.fileType === 'image' || (att.mimeType ?? '').startsWith('image/');
-      return {
-        kind: isImg ? 'image' : 'file',
-        text: att.title,
-        uri: att.localUri,
-        attachment: att,
-      };
-    }
-  }
-
-  const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
-  if (imgMatch) {
-    return { kind: 'image', text: imgMatch[1], uri: imgMatch[2] };
-  }
-
-  const checkMatch = raw.match(/^\s*-\s+\[([ xX])\]\s*(.*)$/);
-  if (checkMatch) {
-    return {
-      kind: 'check',
-      checked: checkMatch[1].toLowerCase() === 'x',
-      ...unwrapInlineWrappers(checkMatch[2]),
-    };
-  }
-
-  const hMatch = raw.match(/^(#{1,3})\s+(.*)$/);
-  if (hMatch) {
-    return {
-      kind: 'heading',
-      headingLevel: hMatch[1].length as 1 | 2 | 3,
-      ...unwrapInlineWrappers(hMatch[2]),
-    };
-  }
-
-  const quoteMatch = raw.match(/^>\s+(.*)$/);
-  if (quoteMatch) {
-    return {
-      kind: 'quote',
-      ...unwrapInlineWrappers(quoteMatch[1]),
-    };
-  }
-
-  const bulletMatch = raw.match(/^\s*[-*]\s+(.*)$/);
-  if (bulletMatch) {
-    return {
-      kind: 'bullet',
-      ...unwrapInlineWrappers(bulletMatch[1]),
-    };
-  }
-
-  return { kind: 'paragraph', ...unwrapInlineWrappers(raw) };
-}
-
-function serializeLine(parsed: ParsedLine): string {
-  const styled = wrapInlineStyles(parsed);
-  if (parsed.kind === 'check') return `- [${parsed.checked ? 'x' : ' '}] ${styled}`;
-  if (parsed.kind === 'heading') return `${'#'.repeat(parsed.headingLevel ?? 2)} ${styled}`;
-  if (parsed.kind === 'quote') return `> ${styled}`;
-  if (parsed.kind === 'bullet') return `- ${styled}`;
-  return styled;
-}
-
-export function applyLiveFormatToLine(
-  content: string,
-  lineIndex: number,
-  command: LiveFormatCommand,
-  attachments: Attachment[]
-): string {
-  const lines = content.split('\n');
-  const safeIdx = Math.max(0, Math.min(lineIndex, lines.length - 1));
-  const parsed = parseLine(lines[safeIdx] ?? '', attachments);
-
-  if (parsed.kind === 'image' || parsed.kind === 'file') {
-    const prefix =
-      command === 'check'
-        ? '- [ ] '
-        : command === 'heading'
-        ? '## '
-        : command === 'bullet'
-        ? '- '
-        : command === 'quote'
-        ? '> '
-        : '';
-    lines.splice(safeIdx + 1, 0, prefix);
-    return lines.join('\n');
-  }
-
-  if (command === 'check') {
-    lines[safeIdx] = serializeLine({
-      ...parsed,
-      kind: parsed.kind === 'check' ? 'paragraph' : 'check',
-      checked: false,
-    });
-  } else if (command === 'heading') {
-    lines[safeIdx] = serializeLine({
-      ...parsed,
-      kind: parsed.kind === 'heading' ? 'paragraph' : 'heading',
-      headingLevel: 2,
-    });
-  } else if (command === 'bullet') {
-    lines[safeIdx] = serializeLine({
-      ...parsed,
-      kind: parsed.kind === 'bullet' ? 'paragraph' : 'bullet',
-    });
-  } else if (command === 'quote') {
-    lines[safeIdx] = serializeLine({
-      ...parsed,
-      kind: parsed.kind === 'quote' ? 'paragraph' : 'quote',
-    });
-  } else if (command === 'bold') {
-    lines[safeIdx] = serializeLine({ ...parsed, text: parsed.text || 'Bold', isBold: !parsed.isBold });
-  } else if (command === 'italic') {
-    lines[safeIdx] = serializeLine({ ...parsed, text: parsed.text || 'Italic', isItalic: !parsed.isItalic });
-  } else if (command === 'underline') {
-    lines[safeIdx] = serializeLine({ ...parsed, text: parsed.text || 'Underlined', isUnderline: !parsed.isUnderline });
-  } else if (command === 'strike') {
-    lines[safeIdx] = serializeLine({ ...parsed, text: parsed.text || 'Strikethrough', isStrike: !parsed.isStrike });
-  } else if (command === 'highlight') {
-    lines[safeIdx] = serializeLine({ ...parsed, text: parsed.text || 'Highlight', isHighlight: !parsed.isHighlight });
-  }
-
-  return lines.join('\n');
-}
-
-export function applyColorToLine(
-  content: string,
-  lineIndex: number,
-  colorKey: TextColorKey,
-  attachments: Attachment[]
-): string {
-  const lines = content.split('\n');
-  const safeIdx = Math.max(0, Math.min(lineIndex, lines.length - 1));
-  const parsed = parseLine(lines[safeIdx] ?? '', attachments);
-  if (parsed.kind === 'image' || parsed.kind === 'file') return content;
-
-  lines[safeIdx] = serializeLine({
-    ...parsed,
-    colorKey: colorKey === 'default' ? undefined : colorKey,
-  });
-  return lines.join('\n');
+  onAppendLine?: () => void;
 }
 
 function InlineResponsiveImage({
@@ -324,6 +91,7 @@ function InlineResponsiveImage({
         />
       </Pressable>
       <Pressable
+        accessibilityRole="button"
         accessibilityLabel="Remove image"
         onPress={onRemove}
         style={[styles.removeBadge, { backgroundColor: colors.overlay }]}
@@ -344,6 +112,7 @@ export function LiveBlockEditor({
   onOpenWikilink,
   onOpenLink,
   onRemoveAttachmentByTitle,
+  onAppendLine,
 }: LiveBlockEditorProps) {
   const { colors, fonts, fontScale, radius } = useTheme();
   const inputRefs = useRef<Map<number, React.ComponentRef<typeof TextInput>>>(new Map());
@@ -436,6 +205,9 @@ export function LiveBlockEditor({
       onChangeContent(copy.join('\n'));
       onActiveLineChange(idx + 1);
       setPendingFocusIndex(idx + 1);
+      if (idx >= lines.length - 2) {
+        onAppendLine?.();
+      }
       return;
     }
 
@@ -456,6 +228,7 @@ export function LiveBlockEditor({
     }
 
     if (idx > 0) {
+      inputRefs.current.get(idx - 1)?.focus();
       const copy = lines.filter((_, i) => i !== idx);
       onChangeContent(copy.join('\n'));
       onActiveLineChange(idx - 1);
@@ -504,140 +277,15 @@ export function LiveBlockEditor({
                   </AppText>
                 </View>
               </Pressable>
-              <Pressable onPress={() => removeLine(idx, att.title)} hitSlop={8}>
+              <Pressable accessibilityRole="button" accessibilityLabel="Remove file" onPress={() => removeLine(idx, att.title)} hitSlop={8}>
                 <X size={15} color={colors.textTertiary} />
               </Pressable>
             </View>
           );
         }
 
-        if (parsed.kind === 'check') {
-          return (
-            <View key={`chk-${idx}`} style={styles.rowBlock}>
-              <Pressable
-                accessibilityLabel="Toggle checkbox"
-                onPress={() => updateLine(idx, serializeLine({ ...parsed, checked: !parsed.checked }))}
-                hitSlop={8}
-                style={[
-                  styles.checkbox,
-                  {
-                    borderColor: parsed.checked ? colors.accent : colors.borderStrong,
-                    backgroundColor: parsed.checked ? colors.accent : 'transparent',
-                  },
-                ]}
-              >
-                {parsed.checked ? (
-                  <AppText variant="caption" color="inverse" style={{ fontSize: 10, lineHeight: 12 }}>
-                    ✓
-                  </AppText>
-                ) : null}
-              </Pressable>
-              <TextInput
-                ref={(el) => {
-                  if (el) inputRefs.current.set(idx, el);
-                  else inputRefs.current.delete(idx);
-                }}
-                value={parsed.text}
-                onFocus={() => onActiveLineChange(idx)}
-                onChangeText={(t) => handleTextChange(idx, parsed, t)}
-                onKeyPress={(e) => handleKeyPress(idx, parsed, e.nativeEvent.key)}
-                multiline
-                blurOnSubmit={false}
-                style={[
-                  styles.lineInput,
-                  { fontSize: baseFontSize, lineHeight: baseLineHeight },
-                  buildInlineStyle(parsed, parsed.checked ? colors.textSecondary : colors.textPrimary),
-                ]}
-              />
-            </View>
-          );
-        }
-
-        if (parsed.kind === 'bullet') {
-          return (
-            <View key={`bul-${idx}`} style={styles.rowBlock}>
-              <AppText variant="body" color="secondary" style={{ width: 16, marginTop: 2 }}>
-                •
-              </AppText>
-              <TextInput
-                ref={(el) => {
-                  if (el) inputRefs.current.set(idx, el);
-                  else inputRefs.current.delete(idx);
-                }}
-                value={parsed.text}
-                onFocus={() => onActiveLineChange(idx)}
-                onChangeText={(t) => handleTextChange(idx, parsed, t)}
-                onKeyPress={(e) => handleKeyPress(idx, parsed, e.nativeEvent.key)}
-                multiline
-                blurOnSubmit={false}
-                style={[
-                  styles.lineInput,
-                  { fontSize: baseFontSize, lineHeight: baseLineHeight },
-                  buildInlineStyle(parsed, colors.textPrimary),
-                ]}
-              />
-            </View>
-          );
-        }
-
-        if (parsed.kind === 'quote') {
-          return (
-            <View
-              key={`q-${idx}`}
-              style={[
-                styles.quoteBlock,
-                { borderLeftColor: colors.accent, backgroundColor: colors.surfaceSubtle },
-              ]}
-            >
-              <TextInput
-                ref={(el) => {
-                  if (el) inputRefs.current.set(idx, el);
-                  else inputRefs.current.delete(idx);
-                }}
-                value={parsed.text}
-                onFocus={() => onActiveLineChange(idx)}
-                onChangeText={(t) => handleTextChange(idx, parsed, t)}
-                onKeyPress={(e) => handleKeyPress(idx, parsed, e.nativeEvent.key)}
-                multiline
-                blurOnSubmit={false}
-                style={[
-                  styles.lineInput,
-                  { fontSize: baseFontSize, lineHeight: baseLineHeight },
-                  buildInlineStyle(parsed, colors.textSecondary),
-                ]}
-              />
-            </View>
-          );
-        }
-
-        if (parsed.kind === 'heading') {
-          const hSize = parsed.headingLevel === 1 ? 24 : parsed.headingLevel === 3 ? 17 : 20;
-          return (
-            <TextInput
-              key={`h-${idx}`}
-              ref={(el) => {
-                if (el) inputRefs.current.set(idx, el);
-                else inputRefs.current.delete(idx);
-              }}
-              value={parsed.text}
-              onFocus={() => onActiveLineChange(idx)}
-              onChangeText={(t) => handleTextChange(idx, parsed, t)}
-              onKeyPress={(e) => handleKeyPress(idx, parsed, e.nativeEvent.key)}
-              multiline
-              blurOnSubmit={false}
-              style={{
-                fontFamily: fonts.serifMedium,
-                fontSize: Math.round(hSize * fontScale),
-                lineHeight: Math.round((hSize + 7) * fontScale),
-                color: resolveTextColor(parsed, colors.textPrimary),
-                paddingVertical: 4,
-                marginTop: 6,
-              }}
-            />
-          );
-        }
-
         const hasRichTokens =
+          parsed.kind === 'paragraph' &&
           !isFocused &&
           !parsed.isBold &&
           !parsed.isItalic &&
@@ -659,7 +307,6 @@ export function LiveBlockEditor({
             >
               <MarkdownRenderer
                 content={rawLine}
-                attachments={attachments}
                 onPressWikilink={onOpenWikilink}
                 onPressLink={onOpenLink}
               />
@@ -667,30 +314,93 @@ export function LiveBlockEditor({
           );
         }
 
-        return (
-          <TextInput
-            key={`p-${idx}`}
-            ref={(el) => {
-              if (el) inputRefs.current.set(idx, el);
-              else inputRefs.current.delete(idx);
-            }}
-            value={parsed.text}
-            onFocus={() => onActiveLineChange(idx)}
-            onChangeText={(t) => handleTextChange(idx, parsed, t)}
-            onKeyPress={(e) => handleKeyPress(idx, parsed, e.nativeEvent.key)}
-            multiline
-            blurOnSubmit={false}
-            style={[
+        const isHeading = parsed.kind === 'heading';
+        const hSize = parsed.headingLevel === 1 ? 24 : parsed.headingLevel === 3 ? 17 : 20;
+        const containerStyle =
+          parsed.kind === 'check' || parsed.kind === 'bullet'
+            ? styles.rowBlock
+            : parsed.kind === 'quote'
+            ? [styles.quoteBlock, { borderLeftColor: colors.accent, backgroundColor: colors.surfaceSubtle }]
+            : styles.plainBlock;
+
+        const inputStyle: TextStyle[] = isHeading
+          ? [
+              styles.lineInput,
+              {
+                fontFamily: fonts.serifMedium,
+                fontSize: Math.round(hSize * fontScale),
+                lineHeight: Math.round((hSize + 7) * fontScale),
+                color: resolveTextColor(parsed, colors.textPrimary),
+                paddingVertical: 4,
+                marginTop: 6,
+              },
+            ]
+          : [
+              styles.lineInput,
               {
                 fontSize: baseFontSize,
                 lineHeight: baseLineHeight,
-                paddingVertical: 3,
-                paddingHorizontal: parsed.isHighlight ? 4 : 0,
-                borderRadius: parsed.isHighlight ? 4 : 0,
+                paddingVertical: parsed.kind === 'paragraph' ? 3 : 0,
+                paddingHorizontal: parsed.kind === 'paragraph' && parsed.isHighlight ? 4 : 0,
+                borderRadius: parsed.kind === 'paragraph' && parsed.isHighlight ? 4 : 0,
               },
-              buildInlineStyle(parsed, colors.textPrimary),
-            ]}
-          />
+              buildInlineStyle(
+                parsed,
+                parsed.kind === 'check' && parsed.checked
+                  ? colors.textSecondary
+                  : parsed.kind === 'quote'
+                  ? colors.textSecondary
+                  : colors.textPrimary
+              ),
+            ];
+
+        return (
+          <View key={`line-${idx}`} style={containerStyle}>
+            {parsed.kind === 'check' ? (
+              <Pressable
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: Boolean(parsed.checked) }}
+                accessibilityLabel="Toggle checkbox"
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  updateLine(idx, serializeLine({ ...parsed, checked: !parsed.checked }));
+                }}
+                hitSlop={8}
+                style={[
+                  styles.checkbox,
+                  {
+                    borderColor: parsed.checked ? colors.accent : colors.borderStrong,
+                    backgroundColor: parsed.checked ? colors.accent : 'transparent',
+                  },
+                ]}
+              >
+                {parsed.checked ? (
+                  <AppText variant="caption" color="inverse" style={{ fontSize: 10, lineHeight: 12 }}>
+                    ✓
+                  </AppText>
+                ) : null}
+              </Pressable>
+            ) : parsed.kind === 'bullet' ? (
+              <AppText variant="body" color="secondary" style={{ width: 16, marginTop: 2 }}>
+                •
+              </AppText>
+            ) : null}
+
+            <TextInput
+              key="input"
+              ref={(el) => {
+                if (el) inputRefs.current.set(idx, el);
+                else inputRefs.current.delete(idx);
+              }}
+              value={parsed.text}
+              onFocus={() => onActiveLineChange(idx)}
+              onChangeText={(t) => handleTextChange(idx, parsed, t)}
+              onKeyPress={(e) => handleKeyPress(idx, parsed, e.nativeEvent.key)}
+              multiline
+              blurOnSubmit={false}
+              style={inputStyle}
+            />
+          </View>
         );
       })}
 
@@ -715,6 +425,7 @@ export function LiveBlockEditor({
 
 const styles = StyleSheet.create({
   container: { gap: 2, marginTop: 8 },
+  plainBlock: { flexDirection: 'row', alignItems: 'flex-start' },
   rowBlock: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, paddingVertical: 3 },
   checkbox: {
     width: 20,

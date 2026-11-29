@@ -14,38 +14,6 @@ export type NoteType =
   | 'learning_material'
   | 'reference';
 
-export const NOTE_TYPE_LABELS: Record<NoteType, string> = {
-  general: 'General Note',
-  concept: 'Concept',
-  question: 'Question',
-  idea: 'Idea',
-  book_note: 'Book Note',
-  research_note: 'Research Note',
-  learning_material: 'Learning Material',
-  reference: 'Reference',
-};
-
-export type CaptureKind =
-  | 'text'
-  | 'idea'
-  | 'question'
-  | 'quote'
-  | 'web_link'
-  | 'image'
-  | 'document'
-  | 'book_highlight';
-
-export const CAPTURE_KIND_TO_NOTE_TYPE: Record<CaptureKind, NoteType> = {
-  text: 'general',
-  idea: 'idea',
-  question: 'question',
-  quote: 'book_note',
-  web_link: 'reference',
-  image: 'learning_material',
-  document: 'research_note',
-  book_highlight: 'book_note',
-};
-
 export type RelationshipType =
   | 'related_to'
   | 'supports'
@@ -55,16 +23,6 @@ export type RelationshipType =
   | 'depends_on'
   | 'further_reading';
 
-export const RELATIONSHIP_LABELS: Record<RelationshipType, string> = {
-  related_to: 'Related to',
-  supports: 'Supports',
-  contradicts: 'Contradicts',
-  example_of: 'Example of',
-  part_of: 'Part of',
-  depends_on: 'Depends on',
-  further_reading: 'Further reading',
-};
-
 export type AttachmentType =
   | 'pdf'
   | 'image'
@@ -73,15 +31,6 @@ export type AttachmentType =
   | 'research_document'
   | 'screenshot';
 
-export const ATTACHMENT_TYPE_LABELS: Record<AttachmentType, string> = {
-  pdf: 'PDF Document',
-  image: 'Image',
-  web_link: 'Web Link',
-  book_reference: 'Book Reference',
-  research_document: 'Research Document',
-  screenshot: 'Screenshot',
-};
-
 export type FlashcardType =
   | 'basic'
   | 'definition'
@@ -89,23 +38,8 @@ export type FlashcardType =
   | 'cloze'
   | 'comparison';
 
-export const FLASHCARD_TYPE_LABELS: Record<FlashcardType, string> = {
-  basic: 'Basic Q&A',
-  definition: 'Definition',
-  reverse: 'Reverse',
-  cloze: 'Fill in the Blank',
-  comparison: 'Concept Comparison',
-};
-
 /** 1 = Again, 2 = Hard, 3 = Good, 4 = Easy */
 export type ReviewRating = 1 | 2 | 3 | 4;
-
-export const REVIEW_RATING_LABELS: Record<ReviewRating, string> = {
-  1: 'Again',
-  2: 'Hard',
-  3: 'Good',
-  4: 'Easy',
-};
 
 export type CardLearningState = 'new' | 'learning' | 'review' | 'relearning';
 
@@ -236,15 +170,6 @@ export interface ReviewLog {
   reviewedAt: ISODateString;
 }
 
-export interface NoteTemplate {
-  id: UUID;
-  name: string;
-  noteType: NoteType;
-  contentTemplate: string;
-  createdAt: ISODateString;
-  updatedAt: ISODateString;
-}
-
 export interface SearchFilters {
   collectionId?: UUID | null;
   noteType?: NoteType | null;
@@ -263,34 +188,6 @@ export interface SearchResultItem {
   collectionName?: string | null;
   updatedAt: ISODateString;
   rank: number;
-}
-
-export interface DashboardSummary {
-  dueCardsCount: number;
-  completedTodayCount: number;
-  remainingTodayCount: number;
-  dailyProgressPercent: number;
-  totalNotesCount: number;
-  inboxCount: number;
-  totalCollectionsCount: number;
-  totalFlashcardsCount: number;
-  weeklyActivity: { date: string; label: string; reviews: number; notesEdited: number }[];
-  pinnedNotes: Note[];
-  recentNotes: Note[];
-  recentCollections: Collection[];
-}
-
-export interface AnalyticsSummary {
-  totalNotes: number;
-  totalCollections: number;
-  totalFlashcards: number;
-  totalReviews: number;
-  accuracyPercent: number;
-  retentionPercent: number;
-  dailyReviews: { date: string; label: string; count: number }[];
-  weeklyReviews: { label: string; count: number }[];
-  monthlyReviews: { label: string; count: number }[];
-  mostActiveCollections: { id: UUID; name: string; noteCount: number; cardCount: number }[];
 }
 
 export interface AppSettings {

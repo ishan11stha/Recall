@@ -149,13 +149,16 @@ export class FsrsSpacedRepetitionScheduler implements SpacedRepetitionScheduler 
     currentState: ReviewState,
     now: Date = new Date()
   ): Record<ReviewRating, { dueAt: ISODateString; scheduledDays: number }> {
+    const card = toFsrsCard(currentState);
+    const recordLog = this.engine.repeat(card, now);
     const ratings: ReviewRating[] = [1, 2, 3, 4];
     const result = {} as Record<ReviewRating, { dueAt: ISODateString; scheduledDays: number }>;
     for (const r of ratings) {
-      const outcome = this.review(currentState, r, now);
+      const next = recordLog[mapRatingToFsrs(r)].card;
+      const diffDays = Math.max(0, (next.due.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
       result[r] = {
-        dueAt: outcome.nextState.dueAt,
-        scheduledDays: outcome.scheduledDays,
+        dueAt: next.due.toISOString(),
+        scheduledDays: next.scheduled_days > 0 ? next.scheduled_days : diffDays,
       };
     }
     return result;

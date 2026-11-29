@@ -5,23 +5,20 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import {
-  useFonts,
-  Newsreader_400Regular,
-  Newsreader_500Medium,
-  Newsreader_600SemiBold,
-} from '@expo-google-fonts/newsreader';
-import {
-  PlusJakartaSans_400Regular,
-  PlusJakartaSans_500Medium,
-  PlusJakartaSans_600SemiBold,
-  PlusJakartaSans_700Bold,
-} from '@expo-google-fonts/plus-jakarta-sans';
-import { JetBrainsMono_400Regular } from '@expo-google-fonts/jetbrains-mono';
+import { useFonts } from 'expo-font';
+import { Newsreader_400Regular } from '@expo-google-fonts/newsreader/400Regular';
+import { Newsreader_500Medium } from '@expo-google-fonts/newsreader/500Medium';
+import { Newsreader_600SemiBold } from '@expo-google-fonts/newsreader/600SemiBold';
+import { PlusJakartaSans_400Regular } from '@expo-google-fonts/plus-jakarta-sans/400Regular';
+import { PlusJakartaSans_500Medium } from '@expo-google-fonts/plus-jakarta-sans/500Medium';
+import { PlusJakartaSans_600SemiBold } from '@expo-google-fonts/plus-jakarta-sans/600SemiBold';
+import { PlusJakartaSans_700Bold } from '@expo-google-fonts/plus-jakarta-sans/700Bold';
+import { JetBrainsMono_400Regular } from '@expo-google-fonts/jetbrains-mono/400Regular';
 import { ThemeProvider, useTheme } from '../src/theme/ThemeProvider';
 import { useAppStore } from '../src/stores/useAppStore';
 import { getDatabase } from '../src/database/client';
 import { loadAppSettings } from '../src/database/repositories/settingsRepo';
+import { seedStarterWorkspaceIfFirstLaunch } from '../src/services/onboarding/starterWorkspace';
 import { ErrorBoundary } from '../src/components/ui/ErrorBoundary';
 import { AppText } from '../src/components/ui/AppText';
 
@@ -39,6 +36,7 @@ function RootNavigator() {
     (async () => {
       try {
         const db = await getDatabase();
+        await seedStarterWorkspaceIfFirstLaunch(db);
         const loaded = await loadAppSettings(db);
         if (!mounted) return;
         setSettings(loaded);
@@ -95,7 +93,7 @@ function RootNavigator() {
 export default function RootLayout() {
   const settings = useAppStore((s) => s.settings);
 
-  const [fontsLoaded] = useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     Newsreader_400Regular,
     Newsreader_500Medium,
     Newsreader_600SemiBold,
@@ -107,12 +105,12 @@ export default function RootLayout() {
   });
 
   useEffect(() => {
-    if (fontsLoaded) {
+    if (fontsLoaded || fontError) {
       SplashScreen.hideAsync().catch(() => {});
     }
-  }, [fontsLoaded]);
+  }, [fontsLoaded, fontError]);
 
-  if (!fontsLoaded) {
+  if (!fontsLoaded && !fontError) {
     return null;
   }
 

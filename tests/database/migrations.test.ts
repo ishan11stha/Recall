@@ -10,12 +10,12 @@ describe('Database migrations and integrity', () => {
     const db = new NodeSQLiteAdapter(':memory:');
     try {
       const v1 = await runMigrations(db);
-      expect(v1).toBe(1);
+      expect(v1).toBe(2);
 
       // Re-running migrations should be idempotent
       const v2 = await runMigrations(db);
-      expect(v2).toBe(1);
-      expect(await getCurrentSchemaVersion(db)).toBe(1);
+      expect(v2).toBe(2);
+      expect(await getCurrentSchemaVersion(db)).toBe(2);
 
       const integrity = await checkDatabaseIntegrity(db);
       expect(integrity.ok).toBe(true);

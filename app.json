@@ -2,15 +2,15 @@
   "expo": {
     "name": "RECALL",
     "slug": "recall",
+    "owner": "test98",
     "scheme": "recall",
     "version": "1.0.0",
+    "platforms": [
+      "android"
+    ],
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
-    "ios": {
-      "supportsTablet": true,
-      "bundleIdentifier": "com.recall.pkm"
-    },
     "android": {
       "package": "com.recall.pkm",
       "adaptiveIcon": {
@@ -21,10 +21,6 @@
       },
       "predictiveBackGestureEnabled": false,
       "softwareKeyboardLayoutMode": "resize"
-    },
-    "web": {
-      "favicon": "./assets/favicon.png",
-      "bundler": "metro"
     },
     "plugins": [
       "expo-router",
@@ -70,13 +66,8 @@
       ]
     ],
     "extra": {
-      "router": {
-        "asyncRoutes": {
-          "web": true
-        }
-      },
       "eas": {
-        "projectId": "b179d323-c740-40a8-bb13-dc0478ccd8dd"
+        "projectId": "e2553203-72d5-4f82-934a-deb8079b5ecf"
       }
     }
   }

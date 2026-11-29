@@ -5,7 +5,7 @@ import { FileText, Layers, Orbit } from 'lucide-react-native';
 import { useTheme } from '../../src/theme/ThemeProvider';
 import { useAppStore } from '../../src/stores/useAppStore';
 import { getDatabase } from '../../src/database/client';
-import { listFlashcards } from '../../src/database/repositories/flashcardsRepo';
+import { countDueFlashcards } from '../../src/database/repositories/flashcardsRepo';
 
 export default function TabsLayout() {
   const { colors, fonts } = useTheme();
@@ -18,8 +18,8 @@ export default function TabsLayout() {
     (async () => {
       try {
         const db = await getDatabase();
-        const due = await listFlashcards(db, { dueOnly: true });
-        if (mounted) setDueCount(due.length);
+        const due = await countDueFlashcards(db);
+        if (mounted) setDueCount(due);
       } catch {
         // ignore if DB not yet initialized
       }

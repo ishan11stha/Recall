@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
   Pressable,
@@ -9,24 +9,43 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { Archive, Moon, Pin, Plus, Search, Sun, X } from 'lucide-react-native';
+import * as Haptics from 'expo-haptics';
+import { CheckSquare, Image as ImageIcon, Moon, Pin, Plus, Search, Settings, Sun, X } from 'lucide-react-native';
 import { useTheme } from '../../src/theme/ThemeProvider';
+import { CONTENT_MAX_WIDTH } from '../../src/theme/tokens';
 import { useAppStore } from '../../src/stores/useAppStore';
 import { getDatabase } from '../../src/database/client';
 import {
-  createNote,
   listNotes,
   listNotesByIds,
   restoreNote,
+  softDeleteNote,
   updateNote,
 } from '../../src/database/repositories/notesRepo';
 import { listTags } from '../../src/database/repositories/tagsRepo';
 import { saveAppSettings } from '../../src/database/repositories/settingsRepo';
 import { searchService } from '../../src/services/search/searchService';
-import { BackupModal } from '../../src/features/notes/BackupModal';
+import { SettingsModal } from '../../src/features/notes/SettingsModal';
 import type { Note, Tag } from '../../src/types/models';
 import { formatRelativeDate } from '../../src/utils/id';
-import { AppText, Chip, Divider, EmptyState } from '../../src/components/ui';
+import { AppText, Chip, Divider, EmptyState, SwipeToDeleteRow } from '../../src/components/ui';
+
+const ListDivider = () => <Divider />;
+
+function getNoteMetaSummary(content: string): {
+  openTasks: number;
+  doneTasks: number;
+  hasMedia: boolean;
+} {
+  let openTasks = 0;
+  let doneTasks = 0;
+  for (const line of content.split('\n')) {
+    if (/^\s*-\s+\[ \]/.test(line)) openTasks += 1;
+    else if (/^\s*-\s+\[[xX]\]/.test(line)) doneTasks += 1;
+  }
+  const hasMedia = /!\[\[[^\]]+\]\]|!\[[^\]]*\]\([^)]+\)/.test(content);
+  return { openTasks, doneTasks, hasMedia };
+}
 
 export default function NotesHomeScreen() {
   const router = useRouter();
@@ -40,49 +59,66 @@ export default function NotesHomeScreen() {
   const [notes, setNotes] = useState<Note[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
   const [selectedTagId, setSelectedTagId] = useState<string | null>(null);
+  const [tasksOnly, setTasksOnly] = useState(false);
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const [loading, setLoading] = useState(true);
   const [backupOpen, setBackupOpen] = useState(false);
+  const requestIdRef = useRef(0);
 
-  const loadNotes = useCallback(async (searchText: string, tagId: string | null) => {
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(query), 150);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const loadTags = useCallback(async () => {
     const db = await getDatabase();
     const allTags = await listTags(db);
     setTags(allTags.filter((t) => (t.noteCount ?? 0) > 0));
+  }, []);
 
+  const loadNotes = useCallback(async (searchText: string, tagId: string | null) => {
+    const reqId = ++requestIdRef.current;
+    const db = await getDatabase();
     const trimmed = searchText.trim();
+    let result: Note[];
     if (trimmed.length >= 2) {
       const hits = await searchService.search(db, trimmed, {
         includeResources: false,
         tagId,
       });
       const matchedIds = hits.filter((h) => h.entityType === 'note').map((h) => h.id);
-      setNotes(await listNotesByIds(db, matchedIds));
+      result = await listNotesByIds(db, matchedIds);
     } else if (trimmed.length === 1) {
       const all = await listNotes(db, { tagId, limit: 200 });
       const lower = trimmed.toLowerCase();
-      setNotes(
-        all.filter(
-          (n) => n.title.toLowerCase().includes(lower) || n.content.toLowerCase().includes(lower)
-        )
+      result = all.filter(
+        (n) => n.title.toLowerCase().includes(lower) || n.content.toLowerCase().includes(lower)
       );
     } else {
-      setNotes(await listNotes(db, { tagId, limit: 200 }));
+      result = await listNotes(db, { tagId, limit: 200 });
     }
+    if (reqId !== requestIdRef.current) return;
+    setNotes(result);
     setLoading(false);
   }, []);
 
   useFocusEffect(
     useCallback(() => {
-      void loadNotes(query, selectedTagId);
-    }, [loadNotes, query, selectedTagId])
+      void loadTags();
+      void loadNotes(debouncedQuery, selectedTagId);
+    }, [loadTags, loadNotes, debouncedQuery, selectedTagId])
   );
 
   useEffect(() => {
     if (dataVersion > 0) {
-      void Promise.resolve().then(() => loadNotes(query, selectedTagId));
+      void Promise.resolve().then(() => {
+        void loadTags();
+        void loadNotes(debouncedQuery, selectedTagId);
+      });
     }
-  }, [dataVersion, loadNotes, query, selectedTagId]);
+  }, [dataVersion, loadTags, loadNotes, debouncedQuery, selectedTagId]);
 
   useEffect(() => {
     if (!lastDeletedNote) return;
@@ -96,21 +132,26 @@ export default function NotesHomeScreen() {
     await restoreNote(db, lastDeletedNote.id);
     setLastDeletedNote(null);
     bumpDataVersion();
-    void loadNotes(query, selectedTagId);
   };
 
-  const handleCreateNote = async () => {
-    const db = await getDatabase();
-    const created = await createNote(db, { title: 'Untitled', content: '', isInbox: false });
-    bumpDataVersion();
-    router.push(`/notes/${created.id}`);
+  const handleCreateNote = () => {
+    router.push('/notes/new');
   };
 
   const handleTogglePin = async (note: Note) => {
+    Haptics.selectionAsync().catch(() => {});
     const db = await getDatabase();
     await updateNote(db, note.id, { isPinned: !note.isPinned });
     bumpDataVersion();
-    void loadNotes(query, selectedTagId);
+    void loadNotes(debouncedQuery, selectedTagId);
+  };
+
+  const handleSlideDeleteNote = async (note: Note) => {
+    const db = await getDatabase();
+    await softDeleteNote(db, note.id);
+    setNotes((prev) => prev.filter((n) => n.id !== note.id));
+    setLastDeletedNote({ id: note.id, title: note.title });
+    bumpDataVersion();
   };
 
   const handleToggleTheme = async () => {
@@ -118,18 +159,28 @@ export default function NotesHomeScreen() {
     setSettings(await saveAppSettings(db, { theme: isDark ? 'light' : 'dark' }));
   };
 
+  const hasAnyOpenTasks = useMemo(
+    () => notes.some((n) => /^\s*-\s+\[ \]/m.test(n.content)),
+    [notes]
+  );
+
+  const visibleNotes = useMemo(
+    () => (tasksOnly ? notes.filter((n) => /^\s*-\s+\[ \]/m.test(n.content)) : notes),
+    [notes, tasksOnly]
+  );
+
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]} edges={['top']}>
       <View style={styles.header}>
         <AppText variant="display">Notes</AppText>
         <View style={styles.headerActions}>
-          <Pressable accessibilityLabel="Backup and Export" onPress={() => setBackupOpen(true)} style={styles.iconHit} hitSlop={10}>
-            <Archive size={19} color={colors.textSecondary} strokeWidth={1.75} />
+          <Pressable accessibilityRole="button" accessibilityLabel="Settings" onPress={() => setBackupOpen(true)} style={styles.iconHit} hitSlop={10}>
+            <Settings size={19} color={colors.textSecondary} strokeWidth={1.75} />
           </Pressable>
           <Pressable accessibilityLabel="Toggle theme" onPress={handleToggleTheme} style={styles.iconHit} hitSlop={10}>
             {isDark ? <Sun size={20} color={colors.textSecondary} strokeWidth={1.75} /> : <Moon size={20} color={colors.textSecondary} strokeWidth={1.75} />}
           </Pressable>
-          <Pressable accessibilityLabel="New note" onPress={handleCreateNote} style={[styles.newBtn, { backgroundColor: colors.accent }]}>
+          <Pressable accessibilityRole="button" accessibilityLabel="New note" hitSlop={8} onPress={handleCreateNote} style={[styles.newBtn, { backgroundColor: colors.accent }]}>
             <Plus size={18} color={colors.accentText} strokeWidth={2.2} />
           </Pressable>
         </View>
@@ -160,17 +211,32 @@ export default function NotesHomeScreen() {
             style={{ flex: 1, color: colors.textPrimary, fontFamily: fonts.sansRegular, fontSize: 15, paddingVertical: 10 }}
           />
           {query.length > 0 ? (
-            <Pressable onPress={() => setQuery('')} hitSlop={8}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => setQuery('')} hitSlop={8}>
               <X size={16} color={colors.textTertiary} />
             </Pressable>
           ) : null}
         </View>
       </View>
 
-      {tags.length > 0 ? (
-        <View style={{ paddingHorizontal: 22, paddingBottom: 8 }}>
+      {tags.length > 0 || hasAnyOpenTasks || tasksOnly ? (
+        <View style={styles.filterWrap}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-            <Chip label="All" selected={selectedTagId === null} onPress={() => setSelectedTagId(null)} />
+            <Chip
+              label="All"
+              selected={selectedTagId === null && !tasksOnly}
+              onPress={() => {
+                setSelectedTagId(null);
+                setTasksOnly(false);
+              }}
+            />
+            {hasAnyOpenTasks || tasksOnly ? (
+              <Chip
+                label="Tasks"
+                icon={<CheckSquare size={12} color={tasksOnly ? colors.accent : colors.textSecondary} />}
+                selected={tasksOnly}
+                onPress={() => setTasksOnly((v) => !v)}
+              />
+            ) : null}
             {tags.map((t) => (
               <Chip
                 key={t.id}
@@ -184,33 +250,49 @@ export default function NotesHomeScreen() {
       ) : null}
 
       <FlatList
-        data={notes}
+        data={visibleNotes}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
-        ItemSeparatorComponent={() => <Divider />}
+        ItemSeparatorComponent={ListDivider}
         ListEmptyComponent={
           loading ? undefined : (
             <View style={{ paddingTop: 40 }}>
               <EmptyState
-                title={query.trim() ? 'No matching notes' : 'A quiet place to think'}
+                title={
+                  tasksOnly
+                    ? 'All tasks completed'
+                    : query.trim()
+                    ? 'No matching notes'
+                    : 'A quiet place to think'
+                }
                 description={
-                  query.trim()
+                  tasksOnly
+                    ? 'Every open checklist item is done.'
+                    : query.trim()
                     ? 'Try another keyword or clear your search.'
                     : 'Start with a single note. Connect ideas visually in Mind Map, and review what matters.'
                 }
-                actionLabel={query.trim() ? 'Clear Search' : 'New Note'}
-                onAction={query.trim() ? () => setQuery('') : handleCreateNote}
+                actionLabel={tasksOnly ? 'Show All' : query.trim() ? 'Clear Search' : 'New Note'}
+                onAction={
+                  tasksOnly
+                    ? () => setTasksOnly(false)
+                    : query.trim()
+                    ? () => setQuery('')
+                    : handleCreateNote
+                }
               />
             </View>
           )
         }
         renderItem={({ item, index }) => {
-          const prev = index > 0 ? notes[index - 1] : null;
+          const prev = index > 0 ? visibleNotes[index - 1] : null;
           const showPinnedLabel = index === 0 && item.isPinned;
           const showNotesLabel = prev?.isPinned && !item.isPinned;
+          const meta = getNoteMetaSummary(item.content);
+          const totalTasks = meta.openTasks + meta.doneTasks;
           const excerpt = item.content
-            .replace(/!\[\[[^\]]+\]\]/g, '[Media]')
-            .replace(/!\[[^\]]*\]\([^)]+\)/g, '[Image]')
+            .replace(/!\[\[[^\]]+\]\]/g, '')
+            .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
             .replace(/<\/?(c(?::[a-z]+)?|u)>/g, '')
             .replace(/==|~~/g, '')
             .replace(/[#>*_`[\]]/g, '')
@@ -227,37 +309,59 @@ export default function NotesHomeScreen() {
                   Notes
                 </AppText>
               ) : null}
-              <Pressable
-                onPress={() => router.push(`/notes/${item.id}`)}
-                onLongPress={() => handleTogglePin(item)}
-                style={({ pressed }) => [styles.noteRow, { opacity: pressed ? 0.65 : 1 }]}
-              >
-                <View style={styles.noteTopRow}>
-                  <View style={styles.titleRow}>
-                    {item.isPinned ? <Pin size={13} color={colors.accent} strokeWidth={2} /> : null}
-                    <AppText variant="h3" numberOfLines={1} style={{ flex: 1 }}>
-                      {item.title}
+              <SwipeToDeleteRow onDelete={() => void handleSlideDeleteNote(item)}>
+                <Pressable
+                  onPress={() => router.push(`/notes/${item.id}`)}
+                  onLongPress={() => handleTogglePin(item)}
+                  style={({ pressed }) => [styles.noteRow, { opacity: pressed ? 0.65 : 1 }]}
+                >
+                  <View style={styles.noteTopRow}>
+                    <View style={styles.titleRow}>
+                      {item.isPinned ? <Pin size={13} color={colors.accent} strokeWidth={2} /> : null}
+                      <AppText variant="h3" numberOfLines={1} style={{ flex: 1 }}>
+                        {item.title}
+                      </AppText>
+                    </View>
+                    <AppText variant="caption" color="tertiary" tabular>
+                      {formatRelativeDate(item.updatedAt)}
                     </AppText>
                   </View>
-                  <AppText variant="caption" color="tertiary" tabular>
-                    {formatRelativeDate(item.updatedAt)}
-                  </AppText>
-                </View>
-                {excerpt.length > 0 ? (
-                  <AppText variant="bodySmall" color="secondary" numberOfLines={2}>
-                    {excerpt}
-                  </AppText>
-                ) : null}
-                {item.tags && item.tags.length > 0 ? (
-                  <View style={styles.tagRow}>
-                    {item.tags.slice(0, 4).map((t) => (
-                      <AppText key={t.id} variant="caption" color="tertiary">
-                        #{t.name}
-                      </AppText>
-                    ))}
-                  </View>
-                ) : null}
-              </Pressable>
+                  {excerpt.length > 0 ? (
+                    <AppText variant="bodySmall" color="secondary" numberOfLines={2}>
+                      {excerpt}
+                    </AppText>
+                  ) : null}
+                  {(item.tags && item.tags.length > 0) || totalTasks > 0 || meta.hasMedia ? (
+                    <View style={styles.tagRow}>
+                      {totalTasks > 0 ? (
+                        <View style={styles.metaBadge}>
+                          <CheckSquare
+                            size={11}
+                            color={meta.openTasks === 0 ? colors.success : colors.accent}
+                            strokeWidth={2}
+                          />
+                          <AppText
+                            variant="caption"
+                            color={meta.openTasks === 0 ? 'success' : 'accent'}
+                            tabular
+                            style={{ fontWeight: '600' }}
+                          >
+                            {meta.doneTasks}/{totalTasks}
+                          </AppText>
+                        </View>
+                      ) : null}
+                      {meta.hasMedia ? (
+                        <ImageIcon size={12} color={colors.textTertiary} strokeWidth={1.8} />
+                      ) : null}
+                      {item.tags?.slice(0, 4).map((t) => (
+                        <AppText key={t.id} variant="caption" color="tertiary">
+                          #{t.name}
+                        </AppText>
+                      ))}
+                    </View>
+                  ) : null}
+                </Pressable>
+              </SwipeToDeleteRow>
             </View>
           );
         }}
@@ -281,25 +385,27 @@ export default function NotesHomeScreen() {
         </View>
       ) : null}
 
-      <BackupModal visible={backupOpen} onClose={() => setBackupOpen(false)} />
+      <SettingsModal visible={backupOpen} onClose={() => setBackupOpen(false)} />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 22, paddingTop: 14, paddingBottom: 12 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 22, paddingTop: 14, paddingBottom: 12, width: '100%', maxWidth: CONTENT_MAX_WIDTH, alignSelf: 'center' },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   iconHit: { padding: 6 },
   newBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-  searchWrap: { paddingHorizontal: 22, paddingBottom: 10 },
+  searchWrap: { paddingHorizontal: 22, paddingBottom: 10, width: '100%', maxWidth: CONTENT_MAX_WIDTH, alignSelf: 'center' },
+  filterWrap: { paddingHorizontal: 22, paddingBottom: 8, width: '100%', maxWidth: CONTENT_MAX_WIDTH, alignSelf: 'center' },
   searchBar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, borderWidth: 1, borderRadius: 10 },
-  listContent: { paddingHorizontal: 22, paddingBottom: 40 },
+  listContent: { paddingHorizontal: 22, paddingBottom: 40, width: '100%', maxWidth: CONTENT_MAX_WIDTH, alignSelf: 'center' },
   sectionLabel: { paddingTop: 10, paddingBottom: 2, fontWeight: '600' },
   noteRow: { paddingVertical: 16, gap: 5 },
   noteTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
-  tagRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 2 },
+  tagRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 2 },
+  metaBadge: { flexDirection: 'row', alignItems: 'center', gap: 3 },
   undoToast: {
     position: 'absolute',
     left: 20,

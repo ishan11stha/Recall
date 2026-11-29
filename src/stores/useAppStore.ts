@@ -8,12 +8,10 @@ export interface DeletedNoteUndo {
 
 interface AppState {
   isReady: boolean;
-  isLocked: boolean;
   settings: AppSettings;
   dataVersion: number;
   lastDeletedNote: DeletedNoteUndo | null;
   setReady: (ready: boolean) => void;
-  setLocked: (locked: boolean) => void;
   setSettings: (settings: Partial<AppSettings>) => void;
   bumpDataVersion: () => void;
   setLastDeletedNote: (deleted: DeletedNoteUndo | null) => void;
@@ -21,12 +19,10 @@ interface AppState {
 
 export const useAppStore = create<AppState>((set) => ({
   isReady: false,
-  isLocked: false,
   settings: DEFAULT_APP_SETTINGS,
   dataVersion: 0,
   lastDeletedNote: null,
   setReady: (isReady) => set({ isReady }),
-  setLocked: (isLocked) => set({ isLocked }),
   setSettings: (partial) =>
     set((state) => ({
       settings: { ...state.settings, ...partial },

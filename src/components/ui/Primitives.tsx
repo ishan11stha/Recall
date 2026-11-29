@@ -37,6 +37,7 @@ export function Card({
   if (onPress) {
     return (
       <Pressable
+        accessibilityRole="button"
         onPress={onPress}
         style={({ pressed }) => [baseStyle, { opacity: pressed ? 0.86 : 1 }, style]}
         {...rest}
@@ -69,6 +70,8 @@ export function Chip({ label, selected = false, onPress, icon }: ChipProps) {
   const { colors, radius } = useTheme();
   return (
     <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected }}
       onPress={onPress}
       disabled={!onPress}
       style={({ pressed }) => [
@@ -181,6 +184,8 @@ export function EmptyState({
       </AppText>
       {actionLabel && onAction ? (
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={actionLabel}
           onPress={onAction}
           style={({ pressed }) => [
             styles.emptyAction,
@@ -196,53 +201,6 @@ export function EmptyState({
           </AppText>
         </Pressable>
       ) : null}
-    </View>
-  );
-}
-
-export function SkeletonBlock({ height = 64, style }: { height?: number; style?: ViewStyle }) {
-  const { colors, radius } = useTheme();
-  return (
-    <View
-      style={[
-        {
-          height,
-          borderRadius: radius.md,
-          backgroundColor: colors.surfaceSubtle,
-          borderWidth: 1,
-          borderColor: colors.border,
-        },
-        style,
-      ]}
-    />
-  );
-}
-
-interface ScreenHeaderProps {
-  title: string;
-  subtitle?: string;
-  leftAction?: React.ReactNode;
-  rightAction?: React.ReactNode;
-}
-
-export function ScreenHeader({ title, subtitle, leftAction, rightAction }: ScreenHeaderProps) {
-  const { spacing } = useTheme();
-  return (
-    <View style={[styles.headerRow, { paddingHorizontal: spacing.lg, paddingVertical: spacing.md }]}>
-      <View style={styles.headerLeft}>
-        {leftAction}
-        <View style={{ flex: 1 }}>
-          <AppText variant="h1" numberOfLines={1}>
-            {title}
-          </AppText>
-          {subtitle ? (
-            <AppText variant="caption" color="secondary" numberOfLines={1}>
-              {subtitle}
-            </AppText>
-          ) : null}
-        </View>
-      </View>
-      {rightAction ? <View style={styles.headerRight}>{rightAction}</View> : null}
     </View>
   );
 }
@@ -275,22 +233,5 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     minHeight: 40,
     justifyContent: 'center',
-  },
-  headerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  headerLeft: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  headerRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
   },
 });
