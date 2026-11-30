@@ -160,6 +160,10 @@ export function MarkdownRenderer({
 }: MarkdownRendererProps) {
   const { colors, fonts } = useTheme();
 
+  const alignMatch = content.match(/^<al:(left|center|right)>([\s\S]*)<\/al>$/);
+  const align = alignMatch ? (alignMatch[1] as 'left' | 'center' | 'right') : null;
+  const lineContent = alignMatch ? alignMatch[2] : content;
+
   const inlineCtx: InlineContext = {
     baseColor: colors.textPrimary,
     accentColor: colors.accent,
@@ -172,8 +176,15 @@ export function MarkdownRenderer({
   };
 
   return (
-    <AppText variant="body" style={{ paddingVertical: 3 }}>
-      {renderInlineSpans(content, inlineCtx)}
+    <AppText
+      variant="body"
+      style={{
+        paddingVertical: 3,
+        textAlign: align ?? undefined,
+        alignSelf: align === 'center' ? 'center' : align === 'right' ? 'flex-end' : undefined,
+      }}
+    >
+      {renderInlineSpans(lineContent, inlineCtx)}
     </AppText>
   );
 }

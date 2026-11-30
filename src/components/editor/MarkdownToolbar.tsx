@@ -1,21 +1,27 @@
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   Bold,
   Camera,
   CheckSquare,
-  Heading,
   Highlighter,
   Image as ImageIcon,
   Italic,
   List,
-  Palette,
   Paperclip,
+  Palette,
   Quote,
   Strikethrough,
+  Type,
   Underline,
+  X,
 } from 'lucide-react-native';
 import { useTheme } from '../../theme/ThemeProvider';
+import { AppText } from '../ui';
 
 export type TextColorKey = 'default' | 'accent' | 'green' | 'amber' | 'red' | 'muted';
 
@@ -23,28 +29,25 @@ export interface FormatAction {
   key:
     | 'check'
     | 'heading'
+    | 'h1'
+    | 'h2'
+    | 'h3'
     | 'bold'
     | 'italic'
     | 'underline'
     | 'strike'
     | 'highlight'
     | 'bullet'
-    | 'quote';
+    | 'quote'
+    | 'align-left'
+    | 'align-center'
+    | 'align-right';
 }
-
-const PRIMARY_ACTIONS: { key: FormatAction['key']; label: string; Icon: typeof CheckSquare }[] = [
-  { key: 'check', label: 'Checkbox', Icon: CheckSquare },
-  { key: 'heading', label: 'Heading', Icon: Heading },
-  { key: 'bold', label: 'Bold', Icon: Bold },
-  { key: 'italic', label: 'Italic', Icon: Italic },
-  { key: 'underline', label: 'Underline', Icon: Underline },
-  { key: 'bullet', label: 'Bullet list', Icon: List },
-  { key: 'quote', label: 'Quote', Icon: Quote },
-];
 
 export interface ActiveFormats {
   check?: boolean;
   heading?: boolean;
+  headingLevel?: 1 | 2 | 3;
   bold?: boolean;
   italic?: boolean;
   underline?: boolean;
@@ -53,6 +56,7 @@ export interface ActiveFormats {
   bullet?: boolean;
   quote?: boolean;
   colorKey?: TextColorKey;
+  align?: 'left' | 'center' | 'right';
 }
 
 interface MarkdownToolbarProps {
@@ -64,6 +68,71 @@ interface MarkdownToolbarProps {
   onAttachFile?: () => void;
 }
 
+/** Secondary "T" strip: reference-app style paged format actions, X closes it. */
+const TEXT_ACTIONS: { key: FormatAction['key'] | 'palette'; label: string; Render: (opts: {
+  active: boolean;
+  color: string;
+  accent: string;
+}) => React.ReactNode }[] = [
+  {
+    key: 'h1',
+    label: 'Heading 1',
+    Render: ({ active, color }) => (
+      <AppText variant="label" color="primary" style={[styles.hGlyph, { color, opacity: active ? 1 : 0.9 }]}>
+        H1
+      </AppText>
+    ),
+  },
+  {
+    key: 'h2',
+    label: 'Heading 2',
+    Render: ({ active, color }) => (
+      <AppText variant="label" color="primary" style={[styles.hGlyph, { color, opacity: active ? 1 : 0.9 }]}>
+        H2
+      </AppText>
+    ),
+  },
+  {
+    key: 'h3',
+    label: 'Heading 3',
+    Render: ({ active, color }) => (
+      <AppText variant="label" color="primary" style={[styles.hGlyph, { color, opacity: active ? 1 : 0.9 }]}>
+        H3
+      </AppText>
+    ),
+  },
+  {
+    key: 'underline',
+    label: 'Underline',
+    Render: ({ color }) => <Underline size={17} color={color} strokeWidth={1.8} />,
+  },
+  {
+    key: 'strike',
+    label: 'Strikethrough',
+    Render: ({ color }) => <Strikethrough size={17} color={color} strokeWidth={1.8} />,
+  },
+  {
+    key: 'align-left',
+    label: 'Align left',
+    Render: ({ color }) => <AlignLeft size={17} color={color} strokeWidth={1.8} />,
+  },
+  {
+    key: 'align-center',
+    label: 'Align center',
+    Render: ({ color }) => <AlignCenter size={17} color={color} strokeWidth={1.8} />,
+  },
+  {
+    key: 'align-right',
+    label: 'Align right',
+    Render: ({ color }) => <AlignRight size={17} color={color} strokeWidth={1.8} />,
+  },
+  {
+    key: 'palette',
+    label: 'Text color and highlight',
+    Render: ({ color }) => <Palette size={17} color={color} strokeWidth={1.8} />,
+  },
+];
+
 export function MarkdownToolbar({
   activeFormats,
   onApply,
@@ -74,6 +143,8 @@ export function MarkdownToolbar({
 }: MarkdownToolbarProps) {
   const { colors, radius } = useTheme();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [textBarOpen, setTextBarOpen] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   const swatches: { key: TextColorKey; hex: string; label: string }[] = [
     { key: 'default', hex: colors.textPrimary, label: 'Default color' },
@@ -84,9 +155,14 @@ export function MarkdownToolbar({
     { key: 'muted', hex: colors.textSecondary, label: 'Muted' },
   ];
 
+  const colorActive =
+    Boolean(activeFormats?.highlight) ||
+    Boolean(activeFormats?.strike) ||
+    Boolean(activeFormats?.colorKey && activeFormats.colorKey !== 'default');
+
   return (
     <View style={{ flexShrink: 0, flexGrow: 0 }}>
-      {/* Compact Color & Extra-Style Popover Strip */}
+      {/* Color & extra-style popover strip (opened from the palette in the T strip) */}
       {paletteOpen ? (
         <View
           style={[
@@ -167,10 +243,145 @@ export function MarkdownToolbar({
         </View>
       ) : null}
 
-      {/* Main Single-Row Compact Scrollable Toolbar (never clips on compact Android widths) */}
+      {/* "T" text-formatting strip, opened from the T button */}
+      {textBarOpen ? (
+        <View
+          style={[
+            styles.wrapper,
+            { backgroundColor: colors.surfaceSubtle, borderTopColor: colors.border },
+          ]}
+        >
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="always"
+            contentContainerStyle={styles.scrollRow}
+          >
+            {TEXT_ACTIONS.map(({ key, label, Render }) => {
+              const isPalette = key === 'palette';
+              const active = isPalette
+                ? colorActive || paletteOpen
+                : Boolean(activeFormats?.[key as keyof ActiveFormats]);
+              return (
+                <Pressable
+                  key={key}
+                  accessibilityRole="button"
+                  accessibilityLabel={label}
+                  accessibilityState={{ selected: Boolean(active) }}
+                  onPress={() => {
+                    if (isPalette) {
+                      setPaletteOpen((o) => !o);
+                      return;
+                    }
+                    onApply({ key: key as FormatAction['key'] });
+                  }}
+                  hitSlop={3}
+                  style={({ pressed }) => [
+                    styles.btn,
+                    styles.textBtn,
+                    {
+                      backgroundColor: active || pressed ? colors.accentSoft : 'transparent',
+                      borderRadius: radius.sm,
+                    },
+                  ]}
+                >
+                  {Render({
+                    active: Boolean(active),
+                    color: !isPalette && active ? colors.accent : colors.textPrimary,
+                    accent: colors.accent,
+                  })}
+                </Pressable>
+              );
+            })}
+
+            <View style={[styles.sep, { backgroundColor: colors.border }]} />
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Close formatting"
+              onPress={() => {
+                setPaletteOpen(false);
+                setTextBarOpen(false);
+              }}
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.btn,
+                {
+                  backgroundColor: pressed ? colors.accentSoft : 'transparent',
+                  borderRadius: radius.sm,
+                },
+              ]}
+            >
+              <X size={19} color={colors.textSecondary} strokeWidth={1.9} />
+            </Pressable>
+          </ScrollView>
+        </View>
+      ) : null}
+
+      {/* Camera source options: camera · gallery · attachment */}
+      {cameraOpen ? (
+        <View
+          style={[
+            styles.paletteRow,
+            { backgroundColor: colors.surfaceSubtle, borderTopColor: colors.border },
+          ]}
+        >
+          {onCapturePhoto ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Take photo with camera"
+              onPress={() => {
+                setCameraOpen(false);
+                onCapturePhoto();
+              }}
+              style={({ pressed }) => [styles.mediaOption, pressed ? { opacity: 0.6 } : null]}
+            >
+              <Camera size={15} color={colors.accent} strokeWidth={1.8} />
+              <AppText variant="caption" color="secondary">
+                Camera
+              </AppText>
+            </Pressable>
+          ) : null}
+          {onAttachImage ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Choose from gallery"
+              onPress={() => {
+                setCameraOpen(false);
+                onAttachImage();
+              }}
+              style={({ pressed }) => [styles.mediaOption, pressed ? { opacity: 0.6 } : null]}
+            >
+              <ImageIcon size={15} color={colors.accent} strokeWidth={1.8} />
+              <AppText variant="caption" color="secondary">
+                Gallery
+              </AppText>
+            </Pressable>
+          ) : null}
+          {onAttachFile ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Attach document"
+              onPress={() => {
+                setCameraOpen(false);
+                onAttachFile();
+              }}
+              style={({ pressed }) => [styles.mediaOption, pressed ? { opacity: 0.6 } : null]}
+            >
+              <Paperclip size={15} color={colors.accent} strokeWidth={1.8} />
+              <AppText variant="caption" color="secondary">
+                Attachment
+              </AppText>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Persistent bottom action bar: quick formats · T · camera (right) */}
       <View
         style={[
           styles.wrapper,
+          styles.bottomBar,
           { backgroundColor: colors.surface, borderTopColor: colors.border },
         ]}
       >
@@ -178,117 +389,154 @@ export function MarkdownToolbar({
           horizontal
           showsHorizontalScrollIndicator={false}
           keyboardShouldPersistTaps="always"
+          style={styles.quickScroll}
           contentContainerStyle={styles.scrollRow}
         >
-        {PRIMARY_ACTIONS.map(({ Icon, label, key }) => {
-          const isActive = Boolean(activeFormats?.[key]);
-          return (
-            <Pressable
-              key={key}
-              accessibilityRole="button"
-              accessibilityLabel={label}
-              accessibilityState={{ selected: isActive }}
-              onPress={() => onApply({ key })}
-              hitSlop={3}
-              style={({ pressed }) => [
-                styles.btn,
-                {
-                  backgroundColor: isActive || pressed ? colors.accentSoft : 'transparent',
-                  borderRadius: radius.sm,
-                },
-              ]}
-            >
-              <Icon
-                size={16}
-                color={isActive ? colors.accent : colors.textPrimary}
-                strokeWidth={isActive ? 2.2 : 1.8}
-              />
-            </Pressable>
-          );
-        })}
-
-        {onApplyColor ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Text color and highlight"
-            onPress={() => setPaletteOpen((o) => !o)}
-            hitSlop={3}
-            style={({ pressed }) => [
-              styles.btn,
-              {
-                backgroundColor:
-                  paletteOpen ||
-                  pressed ||
-                  Boolean(activeFormats?.highlight) ||
-                  Boolean(activeFormats?.strike) ||
-                  (activeFormats?.colorKey && activeFormats.colorKey !== 'default')
-                    ? colors.accentSoft
-                    : 'transparent',
-                borderRadius: radius.sm,
-              },
-            ]}
+          <FormatButton
+            label="Bold"
+            active={Boolean(activeFormats?.bold)}
+            onPress={() => onApply({ key: 'bold' })}
+            radius={radius.sm}
+            pressedColor={colors.accentSoft}
           >
-            <Palette
-              size={16}
-              color={
-                paletteOpen ||
-                (activeFormats?.colorKey && activeFormats.colorKey !== 'default')
-                  ? colors.accent
-                  : colors.textPrimary
-              }
-              strokeWidth={1.8}
+            <Bold size={17} color={activeFormats?.bold ? colors.accent : colors.textPrimary} strokeWidth={2} />
+          </FormatButton>
+
+          <FormatButton
+            label="Italic"
+            active={Boolean(activeFormats?.italic)}
+            onPress={() => onApply({ key: 'italic' })}
+            radius={radius.sm}
+            pressedColor={colors.accentSoft}
+          >
+            <Italic size={17} color={activeFormats?.italic ? colors.accent : colors.textPrimary} strokeWidth={1.8} />
+          </FormatButton>
+
+          <FormatButton
+            label="Checkbox"
+            active={Boolean(activeFormats?.check)}
+            onPress={() => onApply({ key: 'check' })}
+            radius={radius.sm}
+            pressedColor={colors.accentSoft}
+          >
+            <CheckSquare
+              size={17}
+              color={activeFormats?.check ? colors.accent : colors.textPrimary}
+              strokeWidth={activeFormats?.check ? 2.2 : 1.8}
             />
-          </Pressable>
-        ) : null}
+          </FormatButton>
+
+          <FormatButton
+            label="Bullet list"
+            active={Boolean(activeFormats?.bullet)}
+            onPress={() => onApply({ key: 'bullet' })}
+            radius={radius.sm}
+            pressedColor={colors.accentSoft}
+          >
+            <List size={17} color={activeFormats?.bullet ? colors.accent : colors.textPrimary} strokeWidth={1.8} />
+          </FormatButton>
+
+          <FormatButton
+            label="Quote"
+            active={Boolean(activeFormats?.quote)}
+            onPress={() => onApply({ key: 'quote' })}
+            radius={radius.sm}
+            pressedColor={colors.accentSoft}
+          >
+            <Quote size={17} color={activeFormats?.quote ? colors.accent : colors.textPrimary} strokeWidth={1.8} />
+          </FormatButton>
+        </ScrollView>
 
         <View style={[styles.sep, { backgroundColor: colors.border }]} />
 
-        {onCapturePhoto ? (
-          <Pressable
-            accessibilityLabel="Take photo"
-            onPress={onCapturePhoto}
-            hitSlop={3}
-            style={({ pressed }) => [
-              styles.btn,
-              { backgroundColor: pressed ? colors.accentSoft : 'transparent', borderRadius: radius.sm },
-            ]}
-          >
-            <Camera size={16} color={colors.accent} strokeWidth={1.8} />
-          </Pressable>
-        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Text formatting"
+          accessibilityState={{ selected: textBarOpen }}
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            setCameraOpen(false);
+            setTextBarOpen((o) => !o);
+          }}
+          hitSlop={3}
+          style={({ pressed }) => [
+            styles.btn,
+            {
+              backgroundColor: textBarOpen || pressed ? colors.accentSoft : 'transparent',
+              borderRadius: radius.sm,
+            },
+          ]}
+        >
+          <Type
+            size={18}
+            color={textBarOpen ? colors.accent : colors.textPrimary}
+            strokeWidth={1.9}
+          />
+        </Pressable>
 
-        {onAttachImage ? (
-          <Pressable
-            accessibilityLabel="Insert image"
-            onPress={onAttachImage}
-            hitSlop={3}
-            style={({ pressed }) => [
-              styles.btn,
-              { backgroundColor: pressed ? colors.accentSoft : 'transparent', borderRadius: radius.sm },
-            ]}
-          >
-            <ImageIcon size={16} color={colors.accent} strokeWidth={1.8} />
-          </Pressable>
-        ) : null}
+        <View style={[styles.sep, { backgroundColor: colors.border }]} />
 
-        {onAttachFile ? (
-          <Pressable
-            accessibilityLabel="Attach file"
-            onPress={onAttachFile}
-            hitSlop={3}
-            style={({ pressed }) => [
-              styles.btn,
-              { backgroundColor: pressed ? colors.accentSoft : 'transparent', borderRadius: radius.sm },
-            ]}
-          >
-            <Paperclip size={16} color={colors.accent} strokeWidth={1.8} />
-          </Pressable>
-        ) : null}
-        </ScrollView>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Insert media"
+          accessibilityState={{ selected: cameraOpen }}
+          onPress={() => {
+            Haptics.selectionAsync().catch(() => {});
+            setTextBarOpen(false);
+            setPaletteOpen(false);
+            setCameraOpen((o) => !o);
+          }}
+          hitSlop={3}
+          style={({ pressed }) => [
+            styles.btn,
+            {
+              backgroundColor: cameraOpen || pressed ? colors.accentSoft : 'transparent',
+              borderRadius: radius.sm,
+            },
+          ]}
+        >
+          <Camera
+            size={18}
+            color={cameraOpen ? colors.accent : colors.textPrimary}
+            strokeWidth={1.9}
+          />
+        </Pressable>
       </View>
     </View>
   );
 }
+
+interface FormatButtonProps {
+  label: string;
+  active?: boolean;
+  onPress: () => void;
+  radius: number;
+  pressedColor: string;
+  children: React.ReactNode;
+}
+
+function FormatButton({ label, active, onPress, radius, pressedColor, children }: FormatButtonProps) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ selected: Boolean(active) }}
+      onPress={onPress}
+      hitSlop={3}
+      style={({ pressed }) => [
+        styles.btn,
+        {
+          backgroundColor: active || pressed ? pressedColor : 'transparent',
+          borderRadius: radius,
+        },
+      ]}
+    >
+      {children}
+    </Pressable>
+  );
+}
+
+
 
 const styles = StyleSheet.create({
   paletteRow: {
@@ -320,6 +568,22 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     justifyContent: 'center',
   },
+  bottomBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+  },
+  quickScroll: {
+    flex: 1,
+  },
+  mediaOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+  },
   scrollRow: {
     flexGrow: 1,
     flexDirection: 'row',
@@ -334,8 +598,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  textBtn: {
+    minWidth: 40,
+  },
   sep: {
     width: 1,
     height: 18,
+  },
+  hGlyph: {
+    fontSize: 13,
+    fontWeight: '700',
   },
 });

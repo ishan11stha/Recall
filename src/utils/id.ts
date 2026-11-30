@@ -44,6 +44,31 @@ export function computeReadingTimeMinutes(wordCount: number): number {
   return Math.max(1, Math.ceil(wordCount / 220));
 }
 
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+] as const;
+
+/** "Notename20261130" — filename-safe note title + today's date, for exports. */
+export function exportFileBaseName(title: string, now: Date = new Date()): string {
+  const clean = (title.trim() || 'Note').replace(/[\\/:*?"<>|]+/g, '-').slice(0, 60);
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${clean}${now.getFullYear()}${month}${day}`;
+}
+
+/** "November 29 8:55 PM" — compact created date + time for the note meta line. */
+export function formatDateAndTime(iso: ISODateString | null | undefined): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const hours24 = date.getHours();
+  const ampm = hours24 >= 12 ? 'PM' : 'AM';
+  const hours12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${MONTH_NAMES[date.getMonth()]} ${date.getDate()} ${hours12}:${minutes} ${ampm}`;
+}
+
 export function formatRelativeDate(iso: ISODateString | null | undefined): string {
   if (!iso) return '—';
   const date = new Date(iso);

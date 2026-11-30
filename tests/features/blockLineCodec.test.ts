@@ -1,4 +1,5 @@
 import {
+  applyAlignToLine,
   applyColorToLine,
   applyLiveFormatToLine,
   getActiveLineFormats,
@@ -18,6 +19,48 @@ describe('blockLineCodec', () => {
     const withHeading = applyLiveFormatToLine('Overview', 0, 'heading');
     expect(withHeading).toBe('## Overview');
     expect(getActiveLineFormats(withHeading, 0).heading).toBe(true);
+  });
+
+  it('never inserts placeholder letters for inline styles on empty lines', () => {
+    expect(applyLiveFormatToLine('', 0, 'underline')).toBe('');
+    expect(applyLiveFormatToLine('   ', 0, 'bold')).toBe('   ');
+    expect(applyLiveFormatToLine('Title line', 0, 'h1')).toBe('# Title line');
+    expect(applyLiveFormatToLine('Title line', 0, 'h1')).toBe('# Title line');
+    expect(applyLiveFormatToLine('Title line', 0, 'h2')).toBe('## Title line');
+    expect(applyLiveFormatToLine('Title line', 0, 'h3')).toBe('### Title line');
+    expect(getActiveLineFormats('### Deep', 0)).toMatchObject({
+      heading: true,
+      headingLevel: 3,
+    });
+
+    // Toggling the same level turns it back into plain text
+    expect(applyLiveFormatToLine('### Deep', 0, 'h3')).toBe('Deep');
+    // Switching levels rewrites the marker
+    expect(applyLiveFormatToLine('# Top', 0, 'h2')).toBe('## Top');
+  });
+
+  it('toggles underline cleanly on and off without leaving text behind', () => {
+    const on = applyLiveFormatToLine('Hello', 0, 'underline');
+    expect(on).toBe('<u>Hello</u>');
+    expect(getActiveLineFormats(on, 0).underline).toBe(true);
+
+    // Toggle off restores the original text
+    expect(applyLiveFormatToLine(on, 0, 'underline')).toBe('Hello');
+    expect(getActiveLineFormats('Hello', 0).underline).toBe(false);
+  });
+
+  it('legacy placeholder lines are fully cleaned when their style is toggled off', () => {
+    expect(applyLiveFormatToLine('**Bold**', 0, 'bold')).toBe('');
+    expect(applyLiveFormatToLine('==Highlight==', 0, 'highlight')).toBe('');
+  });
+
+  it('alignment persists on empty lines and round-trips', () => {
+    const centered = applyAlignToLine('', 0, 'center');
+    expect(centered).toBe('<al:center></al>');
+    expect(parseLine(centered)).toMatchObject({ kind: 'paragraph', align: 'center', text: '' });
+    expect(applyAlignToLine(centered, 0, 'left')).toBe('');
+    // Closing tag follows the codebase's color-tag scheme (<c:accent>…</c>)
+    expect(applyAlignToLine('Right side', 0, 'right')).toBe('<al:right>Right side</al>');
   });
 
   it('round-trips nested inline styles and text color cleanly', () => {

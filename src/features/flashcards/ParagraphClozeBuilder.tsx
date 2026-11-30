@@ -103,6 +103,12 @@ export function ParagraphClozeBuilder({
                 {draft.tokens.map((tok, tokIdx) => (
                   <Pressable
                     key={`${draft.id}-${tokIdx}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      tok.isBlank
+                        ? `Include "${tok.clean || tok.raw}" in answer`
+                        : `Hide "${tok.clean || tok.raw}" in answer`
+                    }
                     disabled={!tok.isWord}
                     onPress={() =>
                       setDrafts((prev) =>

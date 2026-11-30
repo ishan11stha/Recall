@@ -8,6 +8,7 @@ import {
   ScrollView,
   Share,
   StyleSheet,
+  Modal as RNModal,
   TextInput,
   View,
 } from 'react-native';
@@ -31,7 +32,11 @@ import {
 import { createNoteLink, getConnectionsForNote } from '../../src/database/repositories/linksRepo';
 import { countFlashcardsForNote } from '../../src/database/repositories/flashcardsRepo';
 import { listAttachments } from '../../src/database/repositories/attachmentsRepo';
-import { shareLocalFile } from '../../src/services/files/attachmentStorage';
+import {
+  shareLocalFile,
+  writeExportFileAndShare,
+} from '../../src/services/files/attachmentStorage';
+import { captureRef } from 'react-native-view-shot';
 import { syncNoteWikilinksAndTags } from '../../src/features/notes/markdownParser';
 import {
   pickAndAttachFile,
@@ -39,10 +44,11 @@ import {
   removeNoteAttachment,
 } from '../../src/features/notes/noteMediaActions';
 import { NoteAttachmentsAndBacklinks } from '../../src/features/notes/NoteAttachmentsAndBacklinks';
-import type { Attachment, Note, NoteLinkDetail } from '../../src/types/models';
-import { computeWordCount, isSafeExternalUrl } from '../../src/utils/id';
-import { AppText, Divider } from '../../src/components/ui';
+import type { Attachment, ISODateString, Note, NoteLinkDetail } from '../../src/types/models';
+import { exportFileBaseName, formatDateAndTime, isSafeExternalUrl } from '../../src/utils/id';
+import { AppText, Button, Divider } from '../../src/components/ui';
 import {
+  applyAlignToLine,
   applyColorToLine,
   applyLiveFormatToLine,
   getActiveLineFormats,
@@ -56,10 +62,13 @@ import {
 } from '../../src/components/editor/MarkdownToolbar';
 
 export default function NoteScreen() {
-  const { id: routeId } = useLocalSearchParams<{ id: string }>();
+  const { id: routeId, collectionId: routeCollectionId } = useLocalSearchParams<{
+    id: string;
+    collectionId?: string;
+  }>();
   const isDraftRoute = !routeId || routeId === 'new';
   const router = useRouter();
-  const { colors, fonts, fontScale } = useTheme();
+  const { colors, fonts, fontScale, radius } = useTheme();
   const bumpDataVersion = useAppStore((s) => s.bumpDataVersion);
   const setLastDeletedNote = useAppStore((s) => s.setLastDeletedNote);
 
@@ -70,12 +79,16 @@ export default function NoteScreen() {
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [isPinned, setIsPinned] = useState(false);
+  const [createdAt, setCreatedAt] = useState<ISODateString | null>(null);
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving'>('saved');
   const [activeLineIndex, setActiveLineIndex] = useState(0);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [undoStack, setUndoStack] = useState<string[]>([]);
   const [redoStack, setRedoStack] = useState<string[]>([]);
   const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const shareSheetRef = useRef<React.ComponentRef<typeof View> | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareBusy, setShareBusy] = useState(false);
 
   const handleEditContent = useCallback((next: string) => {
     setContent((prev) => {
@@ -123,9 +136,11 @@ export default function NoteScreen() {
           title: (initialTitle ?? title).trim() || 'Untitled',
           content: initialContent ?? content,
           isInbox: false,
+          collectionId: routeCollectionId ?? null,
         });
         noteIdRef.current = created.id;
         setNoteId(created.id);
+        setCreatedAt(created.createdAt);
         bumpDataVersion();
         return created.id;
       })();
@@ -136,7 +151,7 @@ export default function NoteScreen() {
         creatingPromiseRef.current = null;
       }
     },
-    [title, content, bumpDataVersion]
+    [title, content, bumpDataVersion, routeCollectionId]
   );
 
   useEffect(() => {
@@ -186,6 +201,7 @@ export default function NoteScreen() {
     let mounted = true;
     (async () => {
       if (isDraftRoute) {
+        setCreatedAt(new Date().toISOString());
         await loadMeta(null);
         if (!mounted) return;
         isFirstLoad.current = false;
@@ -201,6 +217,7 @@ export default function NoteScreen() {
         setTitle(note.title === 'Untitled' || note.title === 'Untitled Note' ? '' : note.title);
         setContent(note.content);
         setIsPinned(note.isPinned);
+        setCreatedAt(note.createdAt);
       }
       await loadMeta(routeId);
       if (!mounted) return;
@@ -222,6 +239,8 @@ export default function NoteScreen() {
       const hasAnyText = t.trim().length > 0 || c.trim().length > 0;
       const existingId = idRef.current;
       if (!existingId && !hasAnyText) return;
+      // A note emptied completely this session is not re-saved with text.
+      if (existingId && !hasAnyText) return;
       void (async () => {
         try {
           const db = await getDatabase();
@@ -249,6 +268,25 @@ export default function NoteScreen() {
     const hasAnyText = title.trim().length > 0 || content.trim().length > 0;
     if (!noteIdRef.current && !hasAnyText) return;
 
+    // "Nothing written, nothing saved": a note emptied completely in this
+    // session is removed (with undo) instead of persisting an empty row.
+    if (!hasAnyText && noteIdRef.current && latestRef.current.dirty) {
+      const emptiedId = noteIdRef.current;
+      const emptiedTitle = title.trim() || 'Untitled';
+      latestRef.current.dirty = false;
+      void (async () => {
+        try {
+          const db = await getDatabase();
+          await softDeleteNote(db, emptiedId);
+          setLastDeletedNote({ id: emptiedId, title: emptiedTitle });
+          bumpDataVersion();
+        } catch {
+          // Keep the note on failure; next edit retries.
+        }
+      })();
+      return;
+    }
+
     let active = true;
     latestRef.current.dirty = true;
     const timer = setTimeout(async () => {
@@ -270,7 +308,7 @@ export default function NoteScreen() {
       active = false;
       clearTimeout(timer);
     };
-  }, [loaded, title, content, bumpDataVersion, ensureNoteId]);
+  }, [loaded, title, content, bumpDataVersion, ensureNoteId, setLastDeletedNote]);
 
   const activeWikilinkQuery = useMemo(() => {
     const line = content.split('\n')[activeLineIndex] ?? '';
@@ -285,6 +323,11 @@ export default function NoteScreen() {
   }, [activeWikilinkQuery, allNotes]);
 
   const handleApplyFormat = (action: FormatAction) => {
+    if (action.key === 'align-left' || action.key === 'align-center' || action.key === 'align-right') {
+      const alignment = action.key === 'align-left' ? 'left' : action.key === 'align-center' ? 'center' : 'right';
+      handleEditContent(applyAlignToLine(content, activeLineIndex, alignment));
+      return;
+    }
     const next = applyLiveFormatToLine(
       content,
       activeLineIndex,
@@ -299,10 +342,25 @@ export default function NoteScreen() {
   };
 
   const handleInsertMedia = async (kind: 'camera' | 'library' | 'file') => {
+    const existedBefore = Boolean(noteIdRef.current);
     const activeId = await ensureNoteId();
     const embed =
       kind === 'file' ? await pickAndAttachFile(activeId) : await pickAndAttachPhoto(activeId, kind);
-    if (!embed) return;
+    if (!embed) {
+      // Pick was cancelled: don't leave behind a freshly created empty note.
+      const stillEmpty = !title.trim() && !content.trim();
+      if (!existedBefore && stillEmpty) {
+        noteIdRef.current = null;
+        try {
+          const db = await getDatabase();
+          await softDeleteNote(db, activeId);
+          bumpDataVersion();
+        } catch {
+          // Ignore cleanup failure; the empty note is harmless.
+        }
+      }
+      return;
+    }
     const lines = content.split('\n');
     const insertAt = Math.min(activeLineIndex + 1, lines.length);
     lines.splice(insertAt, 0, embed, '');
@@ -339,9 +397,16 @@ export default function NoteScreen() {
     const hasAnyText = title.trim().length > 0 || content.trim().length > 0;
     if (loaded && latestRef.current.dirty && (noteIdRef.current || hasAnyText)) {
       const db = await getDatabase();
-      const activeId = noteIdRef.current ?? (await ensureNoteId(title, content));
-      await updateNote(db, activeId, { title: title.trim() || 'Untitled', content });
-      await syncNoteWikilinksAndTags(db, activeId, content);
+      // "Nothing written, nothing saved": an emptied note is removed (undoable).
+      if (!hasAnyText && noteIdRef.current) {
+        const emptiedId = noteIdRef.current;
+        await softDeleteNote(db, emptiedId);
+        setLastDeletedNote({ id: emptiedId, title: title.trim() || 'Untitled' });
+      } else {
+        const activeId = noteIdRef.current ?? (await ensureNoteId(title, content));
+        await updateNote(db, activeId, { title: title.trim() || 'Untitled', content });
+        await syncNoteWikilinksAndTags(db, activeId, content);
+      }
       latestRef.current.dirty = false;
       bumpDataVersion();
     }
@@ -372,20 +437,69 @@ export default function NoteScreen() {
     ]);
   };
 
-  const handleShareNote = async () => {
+  const handleShareAsText = async () => {
     const cleanTitle = title.trim() || 'Untitled';
     const cleanBody = content
       .replace(/<\/?(c(?::[a-z]+)?|u)>/g, '')
       .replace(/==|~~/g, '')
       .trim();
     if (!title.trim() && !cleanBody) return;
+    setShareOpen(false);
     await Share.share({
       title: cleanTitle,
       message: cleanBody ? `${cleanTitle}\n\n${cleanBody}` : cleanTitle,
     }).catch(() => {});
   };
 
-  const wordCount = useMemo(() => computeWordCount(`${title} ${content}`), [title, content]);
+  const handleShareAsPicture = async () => {
+    if (!shareSheetRef.current || shareBusy) return;
+    setShareBusy(true);
+    try {
+      const base64 = await captureRef(shareSheetRef.current, {
+        format: 'png',
+        quality: 1,
+        result: 'base64',
+        snapshotContentContainer: true,
+      });
+      if (typeof base64 === 'string' && base64.length > 0) {
+        // Named file so the shared PNG is "Notename20261130.png", not a tmp name.
+        await writeExportFileAndShare(
+          `${exportFileBaseName(title.trim() || 'Note')}.png`,
+          base64,
+          { isBase64: true, mimeType: 'image/png' }
+        );
+      }
+    } catch {
+      Alert.alert('Unable to share', 'Could not capture the note as a picture.');
+    } finally {
+      setShareBusy(false);
+      setShareOpen(false);
+    }
+  };
+
+  const handleExportAsMarkdown = async () => {
+    if (shareBusy) return;
+    setShareBusy(true);
+    try {
+      const cleanTitle = title.trim() || 'Untitled';
+      const markdown = `# ${cleanTitle}\n\n${content}\n`;
+      await writeExportFileAndShare(`${exportFileBaseName(cleanTitle)}.md`, markdown, {
+        mimeType: 'text/markdown',
+      });
+    } catch {
+      Alert.alert('Unable to export', 'Could not export the note as Markdown.');
+    } finally {
+      setShareBusy(false);
+      setShareOpen(false);
+    }
+  };
+
+  const handleShareNote = () => {
+    if (!hasNoteContent) return;
+    setShareOpen(true);
+  };
+
+
   const activeFormats = useMemo(
     () => getActiveLineFormats(content, activeLineIndex, attachments),
     [content, activeLineIndex, attachments]
@@ -400,8 +514,10 @@ export default function NoteScreen() {
         <Pressable accessibilityRole="button" accessibilityLabel="Go back" onPress={handleBack} hitSlop={12}>
           <ArrowLeft size={22} color={colors.textPrimary} strokeWidth={1.75} />
         </Pressable>
-        <AppText variant="caption" color="tertiary" tabular numberOfLines={1} style={{ flexShrink: 1 }}>
-          {wordCount} words · {saveStatus === 'saving' ? 'Saving…' : 'Saved'}
+        <AppText variant="caption" color="tertiary" numberOfLines={1} style={{ flexShrink: 1 }}>
+          {formatDateAndTime(createdAt)} | {content.length}{' '}
+          {content.length === 1 ? 'character' : 'characters'} ·{' '}
+          {saveStatus === 'saving' ? 'Saving…' : 'Saved'}
         </AppText>
         <View style={styles.topRightActions}>
           {undoStack.length > 0 ? (
@@ -457,6 +573,7 @@ export default function NoteScreen() {
       </View>
 
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+      <View ref={shareSheetRef} collapsable={false} style={{ flex: 1 }}>
         <ScrollView
           ref={scrollViewRef}
           contentContainerStyle={styles.editorContent}
@@ -531,6 +648,8 @@ export default function NoteScreen() {
               {wikilinkSuggestions.map((item) => (
                 <Pressable
                   key={item.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Insert link to ${item.title}`}
                   onPress={() => {
                     const lines = content.split('\n');
                     lines[activeLineIndex] = (lines[activeLineIndex] ?? '').replace(
@@ -568,6 +687,8 @@ export default function NoteScreen() {
 
             <View style={[styles.footerBar, { backgroundColor: colors.background }]}>
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Open in Mind Map"
                 onPress={() =>
                   router.push({
                     pathname: '/(tabs)/mindmap',
@@ -580,6 +701,8 @@ export default function NoteScreen() {
                 <AppText variant="caption" color="secondary">Mind Map</AppText>
               </Pressable>
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={cardCount > 0 ? 'Create more cards' : 'Create flashcard from note'}
                 onPress={() => {
                   const highlightedLines = content
                     .split('\n')
@@ -611,14 +734,68 @@ export default function NoteScreen() {
                   {cardCount > 0 ? `Cards (${cardCount})` : 'Make Card'}
                 </AppText>
               </Pressable>
-              <Pressable onPress={handleDeleteNote} style={styles.footerAction}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Delete note"
+                onPress={handleDeleteNote}
+                style={styles.footerAction}
+              >
                 <Trash2 size={17} color={colors.danger} strokeWidth={1.75} />
                 <AppText variant="caption" color="danger">Delete</AppText>
               </Pressable>
             </View>
           </>
         ) : null}
+      </View>
       </KeyboardAvoidingView>
+
+      {/* Share note bottom sheet (reference layout) */}
+      <RNModal visible={shareOpen} transparent animationType="slide" onRequestClose={() => setShareOpen(false)}>
+        <Pressable style={styles.shareSheetScrim} onPress={() => setShareOpen(false)}>
+          <Pressable
+            style={[styles.shareSheet, { backgroundColor: colors.surface, borderRadius: radius.md }]}
+            onPress={() => undefined}
+          >
+            <AppText variant="h3" style={styles.shareTitle}>
+              Share note
+            </AppText>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Share note as text"
+              disabled={shareBusy}
+              onPress={() => void handleShareAsText()}
+              style={styles.shareOption}
+            >
+              <AppText variant="body" style={styles.shareOptionText}>
+                Share note as text
+              </AppText>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Share note as picture"
+              disabled={shareBusy}
+              onPress={() => void handleShareAsPicture()}
+              style={styles.shareOption}
+            >
+              <AppText variant="body" style={styles.shareOptionText}>
+                {shareBusy ? 'Preparing…' : 'Share note as picture'}
+              </AppText>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Export as Markdown"
+              disabled={shareBusy}
+              onPress={() => void handleExportAsMarkdown()}
+              style={styles.shareOption}
+            >
+              <AppText variant="body" style={styles.shareOptionText}>
+                Export as Markdown
+              </AppText>
+            </Pressable>
+            <Button label="Cancel" variant="ghost" fullWidth onPress={() => setShareOpen(false)} />
+          </Pressable>
+        </Pressable>
+      </RNModal>
     </SafeAreaView>
   );
 }
@@ -634,4 +811,9 @@ const styles = StyleSheet.create({
   suggestChip: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6, borderWidth: 1 },
   footerBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', paddingVertical: 11, paddingHorizontal: 16 },
   footerAction: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 5, paddingHorizontal: 10 },
+  shareSheetScrim: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'flex-end' },
+  shareSheet: { padding: 24, gap: 8, margin: 20 },
+  shareTitle: { textAlign: 'center', fontStyle: 'italic', marginBottom: 10 },
+  shareOption: { paddingVertical: 14 },
+  shareOptionText: { fontStyle: 'italic' },
 });

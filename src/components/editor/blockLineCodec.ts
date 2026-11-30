@@ -15,6 +15,7 @@ export interface ParsedLine {
   isStrike?: boolean;
   isHighlight?: boolean;
   colorKey?: TextColorKey;
+  align?: 'left' | 'center' | 'right';
   uri?: string;
   attachment?: Attachment;
   headingLevel?: 1 | 2 | 3;
@@ -23,6 +24,7 @@ export interface ParsedLine {
 export interface ActiveLineFormatState {
   check: boolean;
   heading: boolean;
+  headingLevel?: 1 | 2 | 3;
   bullet: boolean;
   quote: boolean;
   bold: boolean;
@@ -31,6 +33,7 @@ export interface ActiveLineFormatState {
   strike: boolean;
   highlight: boolean;
   colorKey: TextColorKey;
+  align?: 'left' | 'center' | 'right';
 }
 
 /**
@@ -44,10 +47,18 @@ function unwrapInlineWrappers(raw: string): Omit<ParsedLine, 'kind'> {
   let isStrike = false;
   let isHighlight = false;
   let colorKey: TextColorKey | undefined;
+  let align: ParsedLine['align'];
 
   let changed = true;
   while (changed) {
     changed = false;
+    const alignMatch = cur.match(/^<al:(left|center|right)>([\s\S]*)<\/al>$/);
+    if (alignMatch) {
+      align = alignMatch[1] as ParsedLine['align'];
+      cur = alignMatch[2];
+      changed = true;
+      continue;
+    }
     const colorMatch = cur.match(/^<c:(accent|green|amber|red|muted)>([\s\S]*)<\/c>$/);
     if (colorMatch) {
       colorKey = colorMatch[1] as TextColorKey;
@@ -93,12 +104,12 @@ function unwrapInlineWrappers(raw: string): Omit<ParsedLine, 'kind'> {
     }
   }
 
-  return { text: cur, isBold, isItalic, isUnderline, isStrike, isHighlight, colorKey };
+  return { text: cur, isBold, isItalic, isUnderline, isStrike, isHighlight, colorKey, align };
 }
 
 function wrapInlineStyles(parsed: ParsedLine): string {
   let out = parsed.text;
-  if (!out) return '';
+  if (!out && !parsed.align) return '';
   if (parsed.isBold && parsed.isItalic) out = `***${out}***`;
   else if (parsed.isBold) out = `**${out}**`;
   else if (parsed.isItalic) out = `*${out}*`;
@@ -108,8 +119,13 @@ function wrapInlineStyles(parsed: ParsedLine): string {
   if (parsed.colorKey && parsed.colorKey !== 'default') {
     out = `<c:${parsed.colorKey}>${out}</c>`;
   }
+  if (parsed.align && parsed.align !== 'left') {
+    out = `<al:${parsed.align}>${out}</al>`;
+  }
   return out;
 }
+
+// Needed above: empty aligned lines persist as `<al:center></al>` and round-trip.
 
 export function parseLine(raw: string, attachments: Attachment[] = []): ParsedLine {
   const trimmed = raw.trim();
@@ -171,6 +187,20 @@ export function parseLine(raw: string, attachments: Attachment[] = []): ParsedLi
   return { kind: 'paragraph', ...unwrapInlineWrappers(raw) };
 }
 
+/** Sets (or removes, with 'left') whole-line alignment. */
+export function applyAlignToLine(
+  content: string,
+  lineIndex: number,
+  align: 'left' | 'center' | 'right'
+): string {
+  const lines = content.split('\n');
+  const safeIdx = Math.max(0, Math.min(lineIndex, lines.length - 1));
+  const parsed = parseLine(lines[safeIdx] ?? '');
+  if (parsed.kind === 'image' || parsed.kind === 'file') return content;
+  lines[safeIdx] = serializeLine({ ...parsed, align: align === 'left' ? undefined : align });
+  return lines.join('\n');
+}
+
 export function serializeLine(parsed: ParsedLine): string {
   const styled = wrapInlineStyles(parsed);
   if (parsed.kind === 'check') return `- [${parsed.checked ? 'x' : ' '}] ${styled}`;
@@ -191,11 +221,13 @@ export function applyLiveFormatToLine(
   const parsed = parseLine(lines[safeIdx] ?? '', attachments);
 
   if (parsed.kind === 'image' || parsed.kind === 'file') {
+    const headingPrefix =
+      command === 'h1' ? '# ' : command === 'h2' ? '## ' : command === 'h3' ? '### ' : '## ';
     const prefix =
       command === 'check'
         ? '- [ ] '
-        : command === 'heading'
-        ? '## '
+        : command === 'heading' || command === 'h1' || command === 'h2' || command === 'h3'
+        ? headingPrefix
         : command === 'bullet'
         ? '- '
         : command === 'quote'
@@ -210,6 +242,13 @@ export function applyLiveFormatToLine(
       ...parsed,
       kind: parsed.kind === 'check' ? 'paragraph' : 'check',
       checked: false,
+    });
+  } else if (command === 'h1' || command === 'h2' || command === 'h3') {
+    const level: 1 | 2 | 3 = command === 'h1' ? 1 : command === 'h2' ? 2 : 3;
+    lines[safeIdx] = serializeLine({
+      ...parsed,
+      kind: parsed.kind === 'heading' && parsed.headingLevel === level ? 'paragraph' : 'heading',
+      headingLevel: level,
     });
   } else if (command === 'heading') {
     lines[safeIdx] = serializeLine({
@@ -227,19 +266,37 @@ export function applyLiveFormatToLine(
       ...parsed,
       kind: parsed.kind === 'quote' ? 'paragraph' : 'quote',
     });
-  } else if (command === 'bold') {
-    lines[safeIdx] = serializeLine({ ...parsed, text: parsed.text || 'Bold', isBold: !parsed.isBold });
-  } else if (command === 'italic') {
-    lines[safeIdx] = serializeLine({ ...parsed, text: parsed.text || 'Italic', isItalic: !parsed.isItalic });
-  } else if (command === 'underline') {
-    lines[safeIdx] = serializeLine({ ...parsed, text: parsed.text || 'Underlined', isUnderline: !parsed.isUnderline });
-  } else if (command === 'strike') {
-    lines[safeIdx] = serializeLine({ ...parsed, text: parsed.text || 'Strikethrough', isStrike: !parsed.isStrike });
-  } else if (command === 'highlight') {
-    lines[safeIdx] = serializeLine({ ...parsed, text: parsed.text || 'Highlight', isHighlight: !parsed.isHighlight });
+  } else if (command in INLINE_STYLE_FLAGS) {
+    const { flag, placeholder } = INLINE_STYLE_FLAGS[command as keyof typeof INLINE_STYLE_FLAGS];
+    const isOn = Boolean(parsed[flag]);
+    // Inline styles need text to attach to: toggling on an empty line is a
+    // no-op instead of inserting a visible placeholder word.
+    if (!isOn && !(parsed.text && parsed.text.trim())) {
+      return content;
+    }
+    const next: ParsedLine = { ...parsed, [flag]: !isOn };
+    if (isOn && next.text === placeholder && !hasAnyInlineStyle(next)) {
+      // The line held only the text that was styled: undo restores it empty.
+      next.text = '';
+    }
+    lines[safeIdx] = serializeLine(next);
   }
 
   return lines.join('\n');
+}
+
+const INLINE_STYLE_FLAGS = {
+  bold: { flag: 'isBold' as const, placeholder: 'Bold' },
+  italic: { flag: 'isItalic' as const, placeholder: 'Italic' },
+  underline: { flag: 'isUnderline' as const, placeholder: 'Underlined' },
+  strike: { flag: 'isStrike' as const, placeholder: 'Strikethrough' },
+  highlight: { flag: 'isHighlight' as const, placeholder: 'Highlight' },
+};
+
+function hasAnyInlineStyle(parsed: ParsedLine): boolean {
+  return Boolean(
+    parsed.isBold || parsed.isItalic || parsed.isUnderline || parsed.isStrike || parsed.isHighlight
+  );
 }
 
 export function applyColorToLine(
@@ -271,6 +328,7 @@ export function getActiveLineFormats(
   return {
     check: parsed.kind === 'check',
     heading: parsed.kind === 'heading',
+    headingLevel: parsed.kind === 'heading' ? (parsed.headingLevel ?? 2) : undefined,
     bullet: parsed.kind === 'bullet',
     quote: parsed.kind === 'quote',
     bold: Boolean(parsed.isBold),
@@ -279,5 +337,6 @@ export function getActiveLineFormats(
     strike: Boolean(parsed.isStrike),
     highlight: Boolean(parsed.isHighlight),
     colorKey: parsed.colorKey ?? 'default',
+    align: parsed.align ?? 'left',
   };
 }

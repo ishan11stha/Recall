@@ -48,6 +48,8 @@ export function NoteAttachmentsAndBacklinks({
               return (
                 <Pressable
                   key={att.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open ${att.title}`}
                   onPress={() => att.localUri && onOpenFile(att.localUri)}
                   style={[
                     styles.attRow,
@@ -71,7 +73,12 @@ export function NoteAttachmentsAndBacklinks({
                       {formatBytes(att.fileSizeBytes)}
                     </AppText>
                   </View>
-                  <Pressable onPress={() => onRemoveAttachment(att)} hitSlop={10}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${att.title}`}
+                    onPress={() => onRemoveAttachment(att)}
+                    hitSlop={10}
+                  >
                     <X size={15} color={colors.textTertiary} />
                   </Pressable>
                 </Pressable>
@@ -90,6 +97,8 @@ export function NoteAttachmentsAndBacklinks({
           {backlinks.map((link) => (
             <Pressable
               key={link.id}
+              accessibilityRole="button"
+              accessibilityLabel={`Open linked note ${link.linkedNoteTitle}`}
               onPress={() => onOpenNote(link.linkedNoteId)}
               style={styles.backlinkRow}
             >

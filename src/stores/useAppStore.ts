@@ -11,10 +11,13 @@ interface AppState {
   settings: AppSettings;
   dataVersion: number;
   lastDeletedNote: DeletedNoteUndo | null;
+  /** Currently selected folder (collection) on the Notes tab; null = All. */
+  selectedCollectionId: string | null;
   setReady: (ready: boolean) => void;
   setSettings: (settings: Partial<AppSettings>) => void;
   bumpDataVersion: () => void;
   setLastDeletedNote: (deleted: DeletedNoteUndo | null) => void;
+  setSelectedCollectionId: (id: string | null) => void;
 }
 
 export const useAppStore = create<AppState>((set) => ({
@@ -22,6 +25,7 @@ export const useAppStore = create<AppState>((set) => ({
   settings: DEFAULT_APP_SETTINGS,
   dataVersion: 0,
   lastDeletedNote: null,
+  selectedCollectionId: null,
   setReady: (isReady) => set({ isReady }),
   setSettings: (partial) =>
     set((state) => ({
@@ -29,4 +33,5 @@ export const useAppStore = create<AppState>((set) => ({
     })),
   bumpDataVersion: () => set((state) => ({ dataVersion: state.dataVersion + 1 })),
   setLastDeletedNote: (lastDeletedNote) => set({ lastDeletedNote }),
+  setSelectedCollectionId: (selectedCollectionId) => set({ selectedCollectionId }),
 }));

@@ -154,7 +154,12 @@ export function MindMapBranchModal({
               {linkableNotes.map((cand, i) => (
                 <View key={cand.id}>
                   {i > 0 ? <Divider /> : null}
-                  <Pressable onPress={() => onLinkExisting(cand.id, relationshipType)} style={{ paddingVertical: 14 }}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Link note ${cand.title}`}
+                    onPress={() => onLinkExisting(cand.id, relationshipType)}
+                    style={{ paddingVertical: 14 }}
+                  >
                     <AppText variant="body">{cand.title}</AppText>
                   </Pressable>
                 </View>
@@ -201,7 +206,12 @@ export function MindMapFocusPickerModal({
           {notes.map((n, i) => (
             <View key={n.id}>
               {i > 0 ? <Divider /> : null}
-              <Pressable onPress={() => onSelect(n.id)} style={{ paddingVertical: 14 }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Focus note ${n.title}`}
+                onPress={() => onSelect(n.id)}
+                style={{ paddingVertical: 14 }}
+              >
                 <AppText
                   variant="body"
                   color={n.id === currentFocusId ? 'accent' : 'primary'}

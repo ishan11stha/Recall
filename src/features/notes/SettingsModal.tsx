@@ -113,7 +113,7 @@ export function SettingsModal({ visible, onClose }: SettingsModalProps) {
     run(async () => {
       const db = await getDatabase();
       const { base64 } = await createBackupZipBase64(db, expoAttachmentFileIO);
-      const stamp = new Date().toISOString().slice(0, 10);
+      const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       await writeExportFileAndShare(`recall-backup-${stamp}.zip`, base64, {
         isBase64: true,
         mimeType: 'application/zip',
@@ -159,7 +159,7 @@ export function SettingsModal({ visible, onClose }: SettingsModalProps) {
     run(async () => {
       const db = await getDatabase();
       const md = await exportLibraryAsMarkdown(db);
-      const stamp = new Date().toISOString().slice(0, 10);
+      const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
       await writeExportFileAndShare(`recall-notes-${stamp}.md`, md, {
         mimeType: 'text/markdown',
       });

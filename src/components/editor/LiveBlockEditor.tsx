@@ -15,6 +15,7 @@ import { formatBytes } from '../../utils/id';
 import { AppText } from '../ui/AppText';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import {
+  applyAlignToLine,
   applyColorToLine,
   applyLiveFormatToLine,
   getActiveLineFormats,
@@ -26,6 +27,7 @@ import {
 } from './blockLineCodec';
 
 export {
+  applyAlignToLine,
   applyColorToLine,
   applyLiveFormatToLine,
   getActiveLineFormats,
@@ -75,7 +77,11 @@ function InlineResponsiveImage({
 
   return (
     <View style={{ marginVertical: 10, position: 'relative' }}>
-      <Pressable onPress={onOpen}>
+      <Pressable
+        accessibilityRole="imagebutton"
+        accessibilityLabel="Open image"
+        onPress={onOpen}
+      >
         <Image
           source={{ uri }}
           style={{
@@ -266,7 +272,12 @@ export function LiveBlockEditor({
                 { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radius.sm },
               ]}
             >
-              <Pressable onPress={() => onOpenLink(parsed.uri!)} style={styles.fileMain}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Open file ${att.title}`}
+                onPress={() => onOpenLink(parsed.uri!)}
+                style={styles.fileMain}
+              >
                 <FileText size={16} color={colors.accent} />
                 <View style={{ flex: 1 }}>
                   <AppText variant="bodySmall" numberOfLines={1}>
@@ -299,6 +310,8 @@ export function LiveBlockEditor({
           return (
             <Pressable
               key={`md-${idx}`}
+              accessibilityRole="button"
+              accessibilityLabel={`Edit line ${idx + 1}`}
               onPress={() => {
                 onActiveLineChange(idx);
                 setPendingFocusIndex(idx);
@@ -323,6 +336,12 @@ export function LiveBlockEditor({
             ? [styles.quoteBlock, { borderLeftColor: colors.accent, backgroundColor: colors.surfaceSubtle }]
             : styles.plainBlock;
 
+        const textAlignStyle: TextStyle = parsed.align === 'center'
+          ? { textAlign: 'center' }
+          : parsed.align === 'right'
+          ? { textAlign: 'right' }
+          : {};
+
         const inputStyle: TextStyle[] = isHeading
           ? [
               styles.lineInput,
@@ -333,6 +352,7 @@ export function LiveBlockEditor({
                 color: resolveTextColor(parsed, colors.textPrimary),
                 paddingVertical: 4,
                 marginTop: 6,
+                ...textAlignStyle,
               },
             ]
           : [
@@ -343,6 +363,7 @@ export function LiveBlockEditor({
                 paddingVertical: parsed.kind === 'paragraph' ? 3 : 0,
                 paddingHorizontal: parsed.kind === 'paragraph' && parsed.isHighlight ? 4 : 0,
                 borderRadius: parsed.kind === 'paragraph' && parsed.isHighlight ? 4 : 0,
+                ...textAlignStyle,
               },
               buildInlineStyle(
                 parsed,
@@ -405,6 +426,8 @@ export function LiveBlockEditor({
       })}
 
       <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Add a new block"
         onPress={() => {
           const lastIdx = lines.length - 1;
           const lastParsed = parseLine(lines[lastIdx] ?? '', attachments);

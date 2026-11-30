@@ -1,73 +1,40 @@
 import { DatabaseSync } from 'node:sqlite';
-import type {
-  DatabaseAdapter,
-  SQLBindValue,
-  SQLRunResult,
-} from '../../src/database/adapter';
+import type { SQLBindValue } from '../../src/database/adapter';
+import { SerializedDatabaseAdapter } from '../../src/database/serializedAdapter';
 import { runMigrations } from '../../src/database/migrations/runner';
 
-export class NodeSQLiteAdapter implements DatabaseAdapter {
+export class NodeSQLiteAdapter extends SerializedDatabaseAdapter {
   private readonly db: DatabaseSync;
-  private txDepth = 0;
 
   constructor(filename = ':memory:') {
-    this.db = new DatabaseSync(filename);
-    this.db.exec('PRAGMA foreign_keys = ON;');
+    const raw = new DatabaseSync(filename);
+    raw.exec('PRAGMA foreign_keys = ON;');
+    const db = raw;
+    super({
+      execAsync: async (sql: string) => {
+        db.exec(sql);
+      },
+      runAsync: async (sql: string, params: SQLBindValue[] = []) => {
+        const res = db.prepare(sql).run(...params);
+        return {
+          changes: Number(res.changes ?? 0),
+          lastInsertRowId: Number(res.lastInsertRowid ?? 0),
+        };
+      },
+      getFirstAsync: async <T>(sql: string, params: SQLBindValue[] = []) =>
+        ((db.prepare(sql).get(...params) as T | undefined) ?? null),
+      getAllAsync: async <T>(sql: string, params: SQLBindValue[] = []) =>
+        db.prepare(sql).all(...params) as T[],
+      closeAsync: async () => {
+        db.close();
+      },
+    });
+    this.db = raw;
   }
 
-  async execAsync(sql: string): Promise<void> {
-    this.db.exec(sql);
-  }
-
-  async runAsync(sql: string, params: SQLBindValue[] = []): Promise<SQLRunResult> {
-    const stmt = this.db.prepare(sql);
-    const res = stmt.run(...params);
-    return {
-      changes: Number(res.changes ?? 0),
-      lastInsertRowId: Number(res.lastInsertRowid ?? 0),
-    };
-  }
-
-  async getFirstAsync<T = Record<string, unknown>>(
-    sql: string,
-    params: SQLBindValue[] = []
-  ): Promise<T | null> {
-    const stmt = this.db.prepare(sql);
-    const row = stmt.get(...params);
-    return (row as T | undefined) ?? null;
-  }
-
-  async getAllAsync<T = Record<string, unknown>>(
-    sql: string,
-    params: SQLBindValue[] = []
-  ): Promise<T[]> {
-    const stmt = this.db.prepare(sql);
-    return stmt.all(...params) as T[];
-  }
-
-  async withTransactionAsync<T>(fn: () => Promise<T>): Promise<T> {
-    const isOuter = this.txDepth === 0;
-    const sp = `sp_${this.txDepth + 1}`;
-    this.txDepth += 1;
-    try {
-      this.db.exec(isOuter ? 'BEGIN IMMEDIATE;' : `SAVEPOINT ${sp};`);
-      const result = await fn();
-      this.db.exec(isOuter ? 'COMMIT;' : `RELEASE SAVEPOINT ${sp};`);
-      return result;
-    } catch (err) {
-      if (isOuter) {
-        this.db.exec('ROLLBACK;');
-      } else {
-        this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}; RELEASE SAVEPOINT ${sp};`);
-      }
-      throw err;
-    } finally {
-      this.txDepth -= 1;
-    }
-  }
-
-  async closeAsync(): Promise<void> {
-    this.db.close();
+  /** Exposed only for tests that need to inspect the raw connection. */
+  get raw(): DatabaseSync {
+    return this.db;
   }
 }
 

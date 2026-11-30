@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FlatList,
   Pressable,
@@ -10,7 +10,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
-import { CheckSquare, Image as ImageIcon, Moon, Pin, Plus, Search, Settings, Sun, X } from 'lucide-react-native';
+import { CheckSquare, FilePlus2, Folder, Image as ImageIcon, Moon, Pin, Search, Settings, Sun, X } from 'lucide-react-native';
 import { useTheme } from '../../src/theme/ThemeProvider';
 import { CONTENT_MAX_WIDTH } from '../../src/theme/tokens';
 import { useAppStore } from '../../src/stores/useAppStore';
@@ -23,6 +23,7 @@ import {
   updateNote,
 } from '../../src/database/repositories/notesRepo';
 import { listTags } from '../../src/database/repositories/tagsRepo';
+import { getCollectionById } from '../../src/database/repositories/collectionsRepo';
 import { saveAppSettings } from '../../src/database/repositories/settingsRepo';
 import { searchService } from '../../src/services/search/searchService';
 import { SettingsModal } from '../../src/features/notes/SettingsModal';
@@ -55,11 +56,14 @@ export default function NotesHomeScreen() {
   const setSettings = useAppStore((s) => s.setSettings);
   const lastDeletedNote = useAppStore((s) => s.lastDeletedNote);
   const setLastDeletedNote = useAppStore((s) => s.setLastDeletedNote);
+  const selectedCollectionId = useAppStore((s) => s.selectedCollectionId);
+  const setSelectedCollectionId = useAppStore((s) => s.setSelectedCollectionId);
+
+  const [selectedCollectionName, setSelectedCollectionName] = useState<string | null>(null);
 
   const [notes, setNotes] = useState<Note[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
   const [selectedTagId, setSelectedTagId] = useState<string | null>(null);
-  const [tasksOnly, setTasksOnly] = useState(false);
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
@@ -78,7 +82,8 @@ export default function NotesHomeScreen() {
     setTags(allTags.filter((t) => (t.noteCount ?? 0) > 0));
   }, []);
 
-  const loadNotes = useCallback(async (searchText: string, tagId: string | null) => {
+  const loadNotes = useCallback(
+    async (searchText: string, tagId: string | null, collectionId: string | null) => {
     const reqId = ++requestIdRef.current;
     const db = await getDatabase();
     const trimmed = searchText.trim();
@@ -97,28 +102,52 @@ export default function NotesHomeScreen() {
         (n) => n.title.toLowerCase().includes(lower) || n.content.toLowerCase().includes(lower)
       );
     } else {
-      result = await listNotes(db, { tagId, limit: 200 });
+      result = await listNotes(db, {
+        tagId,
+        collectionId: collectionId ?? undefined,
+        limit: 200,
+      });
     }
     if (reqId !== requestIdRef.current) return;
     setNotes(result);
     setLoading(false);
-  }, []);
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!selectedCollectionId) {
+      void Promise.resolve().then(() => {
+        setSelectedCollectionName(null);
+      });
+      return;
+    }
+    let active = true;
+    void (async () => {
+      const db = await getDatabase();
+      const col = await getCollectionById(db, selectedCollectionId);
+      if (active) setSelectedCollectionName(col?.name ?? null);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [selectedCollectionId, dataVersion]);
 
   useFocusEffect(
     useCallback(() => {
       void loadTags();
-      void loadNotes(debouncedQuery, selectedTagId);
-    }, [loadTags, loadNotes, debouncedQuery, selectedTagId])
+      void loadNotes(debouncedQuery, selectedTagId, selectedCollectionId);
+    }, [loadTags, loadNotes, debouncedQuery, selectedTagId, selectedCollectionId])
   );
 
   useEffect(() => {
     if (dataVersion > 0) {
       void Promise.resolve().then(() => {
         void loadTags();
-        void loadNotes(debouncedQuery, selectedTagId);
+        void loadNotes(debouncedQuery, selectedTagId, selectedCollectionId);
       });
     }
-  }, [dataVersion, loadTags, loadNotes, debouncedQuery, selectedTagId]);
+  }, [dataVersion, loadTags, loadNotes, debouncedQuery, selectedTagId, selectedCollectionId]);
 
   useEffect(() => {
     if (!lastDeletedNote) return;
@@ -135,7 +164,10 @@ export default function NotesHomeScreen() {
   };
 
   const handleCreateNote = () => {
-    router.push('/notes/new');
+    router.push({
+      pathname: '/notes/new',
+      params: selectedCollectionId ? { collectionId: selectedCollectionId } : {},
+    });
   };
 
   const handleTogglePin = async (note: Note) => {
@@ -143,7 +175,7 @@ export default function NotesHomeScreen() {
     const db = await getDatabase();
     await updateNote(db, note.id, { isPinned: !note.isPinned });
     bumpDataVersion();
-    void loadNotes(debouncedQuery, selectedTagId);
+    void loadNotes(debouncedQuery, selectedTagId, selectedCollectionId);
   };
 
   const handleSlideDeleteNote = async (note: Note) => {
@@ -159,29 +191,17 @@ export default function NotesHomeScreen() {
     setSettings(await saveAppSettings(db, { theme: isDark ? 'light' : 'dark' }));
   };
 
-  const hasAnyOpenTasks = useMemo(
-    () => notes.some((n) => /^\s*-\s+\[ \]/m.test(n.content)),
-    [notes]
-  );
-
-  const visibleNotes = useMemo(
-    () => (tasksOnly ? notes.filter((n) => /^\s*-\s+\[ \]/m.test(n.content)) : notes),
-    [notes, tasksOnly]
-  );
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]} edges={['top']}>
       <View style={styles.header}>
         <AppText variant="display">Notes</AppText>
         <View style={styles.headerActions}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Settings" onPress={() => setBackupOpen(true)} style={styles.iconHit} hitSlop={10}>
-            <Settings size={19} color={colors.textSecondary} strokeWidth={1.75} />
-          </Pressable>
-          <Pressable accessibilityLabel="Toggle theme" onPress={handleToggleTheme} style={styles.iconHit} hitSlop={10}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Toggle theme" onPress={handleToggleTheme} style={styles.iconHit} hitSlop={10}>
             {isDark ? <Sun size={20} color={colors.textSecondary} strokeWidth={1.75} /> : <Moon size={20} color={colors.textSecondary} strokeWidth={1.75} />}
           </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel="New note" hitSlop={8} onPress={handleCreateNote} style={[styles.newBtn, { backgroundColor: colors.accent }]}>
-            <Plus size={18} color={colors.accentText} strokeWidth={2.2} />
+          <Pressable accessibilityRole="button" accessibilityLabel="Settings" hitSlop={8} onPress={() => setBackupOpen(true)} style={[styles.newBtn, { backgroundColor: colors.accent }]}>
+            <Settings size={18} color={colors.accentText} strokeWidth={2.1} />
           </Pressable>
         </View>
       </View>
@@ -218,25 +238,28 @@ export default function NotesHomeScreen() {
         </View>
       </View>
 
-      {tags.length > 0 || hasAnyOpenTasks || tasksOnly ? (
+      {tags.length > 0 || selectedCollectionId ? (
         <View style={styles.filterWrap}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
             <Chip
               label="All"
-              selected={selectedTagId === null && !tasksOnly}
+              selected={selectedTagId === null && !selectedCollectionId}
               onPress={() => {
                 setSelectedTagId(null);
-                setTasksOnly(false);
+                setSelectedCollectionId(null);
               }}
             />
-            {hasAnyOpenTasks || tasksOnly ? (
-              <Chip
-                label="Tasks"
-                icon={<CheckSquare size={12} color={tasksOnly ? colors.accent : colors.textSecondary} />}
-                selected={tasksOnly}
-                onPress={() => setTasksOnly((v) => !v)}
-              />
-            ) : null}
+            <Chip
+              label={selectedCollectionName ?? 'Folders'}
+              icon={
+                <Folder
+                  size={12}
+                  color={selectedCollectionId ? colors.accent : colors.textSecondary}
+                />
+              }
+              selected={!!selectedCollectionId}
+              onPress={() => router.push('/notes/folders')}
+            />
             {tags.map((t) => (
               <Chip
                 key={t.id}
@@ -250,7 +273,7 @@ export default function NotesHomeScreen() {
       ) : null}
 
       <FlatList
-        data={visibleNotes}
+        data={notes}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
         ItemSeparatorComponent={ListDivider}
@@ -259,33 +282,27 @@ export default function NotesHomeScreen() {
             <View style={{ paddingTop: 40 }}>
               <EmptyState
                 title={
-                  tasksOnly
-                    ? 'All tasks completed'
-                    : query.trim()
+                  query.trim()
                     ? 'No matching notes'
+                    : selectedCollectionId
+                    ? 'This folder is empty'
                     : 'A quiet place to think'
                 }
                 description={
-                  tasksOnly
-                    ? 'Every open checklist item is done.'
-                    : query.trim()
+                  query.trim()
                     ? 'Try another keyword or clear your search.'
+                    : selectedCollectionId
+                    ? 'New notes you create stay in this folder until you switch back to All.'
                     : 'Start with a single note. Connect ideas visually in Mind Map, and review what matters.'
                 }
-                actionLabel={tasksOnly ? 'Show All' : query.trim() ? 'Clear Search' : 'New Note'}
-                onAction={
-                  tasksOnly
-                    ? () => setTasksOnly(false)
-                    : query.trim()
-                    ? () => setQuery('')
-                    : handleCreateNote
-                }
+                actionLabel={query.trim() ? 'Clear Search' : 'New Note'}
+                onAction={query.trim() ? () => setQuery('') : handleCreateNote}
               />
             </View>
           )
         }
         renderItem={({ item, index }) => {
-          const prev = index > 0 ? visibleNotes[index - 1] : null;
+          const prev = index > 0 ? notes[index - 1] : null;
           const showPinnedLabel = index === 0 && item.isPinned;
           const showNotesLabel = prev?.isPinned && !item.isPinned;
           const meta = getNoteMetaSummary(item.content);
@@ -311,6 +328,8 @@ export default function NotesHomeScreen() {
               ) : null}
               <SwipeToDeleteRow onDelete={() => void handleSlideDeleteNote(item)}>
                 <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open note ${item.title}`}
                   onPress={() => router.push(`/notes/${item.id}`)}
                   onLongPress={() => handleTogglePin(item)}
                   style={({ pressed }) => [styles.noteRow, { opacity: pressed ? 0.65 : 1 }]}
@@ -377,13 +396,28 @@ export default function NotesHomeScreen() {
           <AppText variant="bodySmall" color="inverse" numberOfLines={1} style={{ flex: 1 }}>
             Deleted &ldquo;{lastDeletedNote.title}&rdquo;
           </AppText>
-          <Pressable onPress={handleUndoDelete} hitSlop={8}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Undo delete"
+            onPress={handleUndoDelete}
+            hitSlop={8}
+          >
             <AppText variant="label" color="accent" style={{ fontWeight: '700' }}>
               Undo
             </AppText>
           </Pressable>
         </View>
       ) : null}
+
+      {/* New note action pinned to the bottom (note icon) */}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="New note"
+        onPress={handleCreateNote}
+        style={({ pressed }) => [styles.fab, { backgroundColor: colors.accent, opacity: pressed ? 0.8 : 1 }]}
+      >
+        <FilePlus2 size={22} color={colors.accentText} strokeWidth={2} />
+      </Pressable>
 
       <SettingsModal visible={backupOpen} onClose={() => setBackupOpen(false)} />
     </SafeAreaView>
@@ -396,6 +430,21 @@ const styles = StyleSheet.create({
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   iconHit: { padding: 6 },
   newBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  fab: {
+    position: 'absolute',
+    right: 22,
+    bottom: 24,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 4,
+    shadowColor: '#000',
+    shadowOpacity: 0.18,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+  },
   searchWrap: { paddingHorizontal: 22, paddingBottom: 10, width: '100%', maxWidth: CONTENT_MAX_WIDTH, alignSelf: 'center' },
   filterWrap: { paddingHorizontal: 22, paddingBottom: 8, width: '100%', maxWidth: CONTENT_MAX_WIDTH, alignSelf: 'center' },
   searchBar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, borderWidth: 1, borderRadius: 10 },

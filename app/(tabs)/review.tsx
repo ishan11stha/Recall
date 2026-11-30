@@ -167,6 +167,8 @@ export default function ReviewScreen() {
         renderItem={({ item }) => (
           <SwipeToDeleteRow onDelete={() => void handleSlideDeleteCard(item)}>
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Edit card ${item.front}`}
               onPress={() => router.push(`/flashcards/edit/${item.id}`)}
               style={({ pressed }) => [styles.cardRow, { opacity: pressed ? 0.65 : 1 }]}
             >

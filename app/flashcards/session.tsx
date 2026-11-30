@@ -134,6 +134,7 @@ export default function ReviewSessionScreen() {
         </AppText>
         {currentCard ? (
           <Pressable
+            accessibilityRole="button"
             accessibilityLabel="Edit card"
             onPress={() => router.push(`/flashcards/edit/${currentCard.id}`)}
             hitSlop={12}
