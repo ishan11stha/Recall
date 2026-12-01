@@ -8,7 +8,10 @@ import {
   Bold,
   Camera,
   CheckSquare,
+  Code,
   Highlighter,
+  ListOrdered,
+  Minus,
   Image as ImageIcon,
   Italic,
   List,
@@ -38,6 +41,9 @@ export interface FormatAction {
     | 'strike'
     | 'highlight'
     | 'bullet'
+    | 'ordered'
+    | 'code'
+    | 'divider'
     | 'quote'
     | 'align-left'
     | 'align-center'
@@ -57,6 +63,9 @@ export interface ActiveFormats {
   quote?: boolean;
   colorKey?: TextColorKey;
   align?: 'left' | 'center' | 'right';
+  ordered?: boolean;
+  order?: number;
+  code?: boolean;
 }
 
 interface MarkdownToolbarProps {
@@ -110,6 +119,21 @@ const TEXT_ACTIONS: { key: FormatAction['key'] | 'palette'; label: string; Rende
     key: 'strike',
     label: 'Strikethrough',
     Render: ({ color }) => <Strikethrough size={17} color={color} strokeWidth={1.8} />,
+  },
+  {
+    key: 'ordered',
+    label: 'Numbered list',
+    Render: ({ color }) => <ListOrdered size={17} color={color} strokeWidth={1.8} />,
+  },
+  {
+    key: 'code',
+    label: 'Inline code',
+    Render: ({ color }) => <Code size={17} color={color} strokeWidth={1.8} />,
+  },
+  {
+    key: 'divider',
+    label: 'Divider line',
+    Render: ({ color }) => <Minus size={17} color={color} strokeWidth={1.8} />,
   },
   {
     key: 'align-left',

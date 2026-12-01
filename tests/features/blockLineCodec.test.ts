@@ -63,6 +63,31 @@ describe('blockLineCodec', () => {
     expect(applyAlignToLine('Right side', 0, 'right')).toBe('<al:right>Right side</al>');
   });
 
+  it('toggles numbered lists and preserves the item number', () => {
+    expect(applyLiveFormatToLine('First item', 0, 'ordered')).toBe('1. First item');
+    expect(getActiveLineFormats('1. First item', 0)).toMatchObject({ ordered: true, order: 1 });
+    expect(getActiveLineFormats('3. Third item', 0)).toMatchObject({ ordered: true, order: 3 });
+
+    // Toggling off returns plain text
+    expect(applyLiveFormatToLine('1. First item', 0, 'ordered')).toBe('First item');
+    // Toggling on keeps existing text with a fresh number
+    expect(parseLine('2. Second')).toMatchObject({ kind: 'ordered', order: 2, text: 'Second' });
+  });
+
+  it('round-trips divider lines', () => {
+    expect(parseLine('---')).toMatchObject({ kind: 'divider', text: '' });
+    expect(parseLine('- - -')  .kind).not.toBe('divider');
+    expect(serializeLine({ kind: 'divider', text: '' })).toBe('---');
+  });
+
+  it('toggles inline code on and off without placeholders', () => {
+    expect(applyLiveFormatToLine('', 0, 'code')).toBe('');
+    const on = applyLiveFormatToLine('const x = 1', 0, 'code');
+    expect(on).toBe('`const x = 1`');
+    expect(getActiveLineFormats(on, 0).code).toBe(true);
+    expect(applyLiveFormatToLine(on, 0, 'code')).toBe('const x = 1');
+  });
+
   it('round-trips nested inline styles and text color cleanly', () => {
     let line = 'Key insight';
     line = applyLiveFormatToLine(line, 0, 'bold');

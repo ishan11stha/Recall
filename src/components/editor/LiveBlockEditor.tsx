@@ -109,6 +109,26 @@ function InlineResponsiveImage({
   );
 }
 
+// Parsing every line on every keystroke is O(n) with expensive regexes and
+// makes large pastes (17k+ chars) lag. Raw line strings are immutable between
+// edits, so parsed results are cached by exact string; the cache resets when
+// the attachments array identity changes (embeds resolve against it).
+let parseCacheOwner: Attachment[] | null = null;
+let parseCacheStore = new Map<string, ParsedLine>();
+
+function parseCached(raw: string, attachments: Attachment[]): ParsedLine {
+  if (parseCacheOwner !== attachments) {
+    parseCacheOwner = attachments;
+    parseCacheStore = new Map();
+  }
+  const hit = parseCacheStore.get(raw);
+  if (hit) return hit;
+  const parsed = parseLine(raw, attachments);
+  if (parseCacheStore.size > 3000) parseCacheStore = new Map();
+  parseCacheStore.set(raw, parsed);
+  return parsed;
+}
+
 export function LiveBlockEditor({
   content,
   attachments,
@@ -163,7 +183,11 @@ export function LiveBlockEditor({
         : 'none';
 
     return {
-      fontFamily: parsed.isBold ? fonts.sansBold : fonts.sansRegular,
+      fontFamily: parsed.isCode
+        ? fonts.monoRegular
+        : parsed.isBold
+        ? fonts.sansBold
+        : fonts.sansRegular,
       fontWeight: parsed.isBold ? '700' : '400',
       fontStyle: parsed.isItalic || parsed.kind === 'quote' ? 'italic' : 'normal',
       textDecorationLine: deco,
@@ -191,7 +215,10 @@ export function LiveBlockEditor({
       const copy = [...lines];
 
       if (
-        (parsed.kind === 'check' || parsed.kind === 'bullet' || parsed.kind === 'quote') &&
+        (parsed.kind === 'check' ||
+          parsed.kind === 'bullet' ||
+          parsed.kind === 'ordered' ||
+          parsed.kind === 'quote') &&
         before.trim() === '' &&
         after === ''
       ) {
@@ -206,6 +233,8 @@ export function LiveBlockEditor({
           ? `- [ ] ${after}`
           : parsed.kind === 'bullet'
           ? `- ${after}`
+          : parsed.kind === 'ordered'
+          ? `${(parsed.order ?? 1) + 1}. ${after}`
           : after;
       copy.splice(idx + 1, 0, nextLine);
       onChangeContent(copy.join('\n'));
@@ -227,6 +256,7 @@ export function LiveBlockEditor({
       parsed.kind === 'check' ||
       parsed.kind === 'heading' ||
       parsed.kind === 'bullet' ||
+      parsed.kind === 'ordered' ||
       parsed.kind === 'quote'
     ) {
       updateLine(idx, '');
@@ -248,7 +278,7 @@ export function LiveBlockEditor({
   return (
     <View style={styles.container}>
       {lines.map((rawLine, idx) => {
-        const parsed = parseLine(rawLine, attachments);
+        const parsed = parseCached(rawLine, attachments);
         const isFocused = idx === activeLineIndex;
 
         if (parsed.kind === 'image' && parsed.uri) {
@@ -295,31 +325,136 @@ export function LiveBlockEditor({
           );
         }
 
-        const hasRichTokens =
-          parsed.kind === 'paragraph' &&
-          !isFocused &&
-          !parsed.isBold &&
-          !parsed.isItalic &&
-          !parsed.isUnderline &&
-          !parsed.isStrike &&
-          !parsed.isHighlight &&
-          !parsed.colorKey &&
-          /(\[\[[^[\]]+\]\]|\[[^\]]+\]\([^)]+\)|#[a-zA-Z])/.test(rawLine);
+        // --- Performance: for very long notes, collapse lines far from the
+        // cursor; tapping a collapsed row jumps the window to it.
+        if (lines.length > 300 && Math.abs(idx - activeLineIndex) > 120) {
+          return (
+            <Pressable
+              key={`skip-${idx}`}
+              accessibilityRole="button"
+              accessibilityLabel={`Show line ${idx + 1}`}
+              onPress={() => {
+                onActiveLineChange(idx);
+                setPendingFocusIndex(idx);
+              }}
+              style={{ paddingVertical: 5 }}
+            >
+              <AppText variant="caption" color="tertiary" tabular>
+                ··· line {idx + 1}
+              </AppText>
+            </Pressable>
+          );
+        }
 
-        if (hasRichTokens) {
+        // --- Performance: large pastes can create hundreds of lines. Rendering
+        // a multiline TextInput per line lags badly, so only the ACTIVE line
+        // gets an input; every other line renders as a cheap read-only row.
+        if (!isFocused) {
+          const focusLine = () => {
+            onActiveLineChange(idx);
+            setPendingFocusIndex(idx);
+          };
+
+          if (parsed.kind === 'heading') {
+            const readSize = parsed.headingLevel === 1 ? 24 : parsed.headingLevel === 3 ? 17 : 20;
+            return (
+              <Pressable
+                key={`line-${idx}`}
+                accessibilityRole="button"
+                accessibilityLabel={`Edit line ${idx + 1}`}
+                onPress={focusLine}
+                style={{ paddingVertical: 3, marginTop: idx === 0 ? 0 : 6 }}
+              >
+                <AppText
+                  variant="h3"
+                  style={{
+                    fontFamily: fonts.serifMedium,
+                    fontSize: Math.round(readSize * fontScale),
+                    lineHeight: Math.round((readSize + 7) * fontScale),
+                    color: resolveTextColor(parsed, colors.textPrimary),
+                  }}
+                >
+                  {parsed.text}
+                </AppText>
+              </Pressable>
+            );
+          }
+
+          if (parsed.kind === 'check') {
+            return (
+              <View key={`line-${idx}`} style={styles.rowBlock}>
+                <Pressable
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: Boolean(parsed.checked) }}
+                  accessibilityLabel="Toggle checkbox"
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    updateLine(idx, serializeLine({ ...parsed, checked: !parsed.checked }));
+                  }}
+                  hitSlop={8}
+                  style={[
+                    styles.checkbox,
+                    {
+                      borderColor: parsed.checked ? colors.accent : colors.borderStrong,
+                      backgroundColor: parsed.checked ? colors.accent : 'transparent',
+                    },
+                  ]}
+                >
+                  {parsed.checked ? (
+                    <AppText variant="caption" color="inverse" style={{ fontSize: 10, lineHeight: 12 }}>
+                      ✓
+                    </AppText>
+                  ) : null}
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Edit line ${idx + 1}`}
+                  onPress={focusLine}
+                  style={{ flex: 1 }}
+                >
+                  <AppText
+                    variant="body"
+                    color={parsed.checked ? 'secondary' : 'primary'}
+                    style={parsed.checked ? { textDecorationLine: 'line-through' } : undefined}
+                  >
+                    {parsed.text}
+                  </AppText>
+                </Pressable>
+              </View>
+            );
+          }
+
+          // For list/quote rows, re-serialize as a paragraph so alignment and
+          // color tags survive into the read-only renderer.
+          const readContent =
+            parsed.kind === 'paragraph' ? rawLine : serializeLine({ ...parsed, kind: 'paragraph' });
+
           return (
             <Pressable
               key={`md-${idx}`}
               accessibilityRole="button"
               accessibilityLabel={`Edit line ${idx + 1}`}
-              onPress={() => {
-                onActiveLineChange(idx);
-                setPendingFocusIndex(idx);
-              }}
-              style={{ paddingVertical: 2 }}
+              onPress={focusLine}
+              style={[
+                parsed.kind === 'bullet' || parsed.kind === 'ordered' || parsed.kind === 'quote'
+                  ? styles.rowBlock
+                  : null,
+                parsed.kind === 'quote'
+                  ? [
+                      styles.quoteBlock,
+                      { borderLeftColor: colors.accent, backgroundColor: colors.surfaceSubtle },
+                    ]
+                  : null,
+                { paddingVertical: 2 },
+              ]}
             >
+              {parsed.kind === 'bullet' || parsed.kind === 'ordered' || parsed.kind === 'quote' ? (
+                <AppText variant="body" color="secondary" style={{ width: 16, marginTop: 2 }}>
+                  {parsed.kind === 'bullet' ? '•' : parsed.kind === 'ordered' ? `${parsed.order ?? 1}.` : '❝'}
+                </AppText>
+              ) : null}
               <MarkdownRenderer
-                content={rawLine}
+                content={readContent}
                 onPressWikilink={onOpenWikilink}
                 onPressLink={onOpenLink}
               />
@@ -375,6 +510,25 @@ export function LiveBlockEditor({
               ),
             ];
 
+        if (parsed.kind === 'divider') {
+          return (
+            <View
+              key={`divider-${idx}`}
+              style={[styles.dividerRow, isFocused ? styles.dividerFocused : null]}
+            >
+              <View style={[styles.dividerLine, { backgroundColor: colors.borderStrong }]} />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Remove divider"
+                onPress={() => removeLine(idx)}
+                hitSlop={8}
+              >
+                <X size={13} color={colors.textTertiary} />
+              </Pressable>
+            </View>
+          );
+        }
+
         return (
           <View key={`line-${idx}`} style={containerStyle}>
             {parsed.kind === 'check' ? (
@@ -404,6 +558,15 @@ export function LiveBlockEditor({
             ) : parsed.kind === 'bullet' ? (
               <AppText variant="body" color="secondary" style={{ width: 16, marginTop: 2 }}>
                 •
+              </AppText>
+            ) : parsed.kind === 'ordered' ? (
+              <AppText
+                variant="bodySmall"
+                color="secondary"
+                tabular
+                style={{ width: 22, marginTop: 2, textAlign: 'right' }}
+              >
+                {parsed.order ?? 1}.
               </AppText>
             ) : null}
 
@@ -487,4 +650,12 @@ const styles = StyleSheet.create({
     marginVertical: 6,
   },
   fileMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  dividerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+  },
+  dividerFocused: { opacity: 0.95 },
+  dividerLine: { flex: 1, height: 1, borderRadius: 1 },
 });

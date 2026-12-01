@@ -1,5 +1,5 @@
 import React from 'react';
-import { Linking, Text } from 'react-native';
+import { Linking, Text, View } from 'react-native';
 import { useTheme } from '../../theme/ThemeProvider';
 import { isSafeExternalUrl } from '../../utils/id';
 import { AppText } from '../ui/AppText';
@@ -162,10 +162,31 @@ export function MarkdownRenderer({
 
   const alignMatch = content.match(/^<al:(left|center|right)>([\s\S]*)<\/al>$/);
   const align = alignMatch ? (alignMatch[1] as 'left' | 'center' | 'right') : null;
-  const lineContent = alignMatch ? alignMatch[2] : content;
+  let lineContent = alignMatch ? alignMatch[2] : content;
+
+  if (/^\s*-{3,}\s*$/.test(lineContent)) {
+    return <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 10, width: '100%' }} />;
+  }
+
+  // Whole-line color tag (<c:key>…</c>) — resolve to a theme color.
+  let baseColor = colors.textPrimary;
+  const colorMatch = lineContent.match(/^<c:(accent|green|amber|red|muted)>([\s\S]*)<\/c>$/);
+  if (colorMatch) {
+    lineContent = colorMatch[2];
+    baseColor =
+      colorMatch[1] === 'accent'
+        ? colors.accent
+        : colorMatch[1] === 'green'
+        ? colors.success
+        : colorMatch[1] === 'amber'
+        ? colors.warning
+        : colorMatch[1] === 'red'
+        ? colors.danger
+        : colors.textSecondary;
+  }
 
   const inlineCtx: InlineContext = {
-    baseColor: colors.textPrimary,
+    baseColor,
     accentColor: colors.accent,
     accentSoft: colors.accentSoft,
     warningSoft: colors.warningSoft,

@@ -1,54 +1,71 @@
 # RECALL — Architecture Documentation
 
-## Layered Structure
+RECALL is an **Android-only** (`platforms: ["android"]`), offline-first Expo/React Native application centered on three minimalist tabs: **Notes**, **Mind Map**, and **Review**.
+
+## Folder Structure
 
 ```text
-app/                      # Expo Router screens (presentation & navigation only)
-  (tabs)/                 # 5 primary bottom tabs: Today, Library, Capture, Review, Search
-  notes/                  # New note, Note details, Markdown editor
-  collections/            # Collections manager & nested collection detail
-  flashcards/             # Flashcards list, create/edit, FSRS study session
-  review/                 # Learning analytics & statistics
-  resources/              # Resource library & resource detail/linking
-  graph/                  # Interactive SVG knowledge graph
-  settings/               # Settings, Backup/Restore, Security/App Lock
+app/                              # Expo Router screens (presentation & navigation only)
+  _layout.tsx                     # Root font loader, splash screen, DB init & starter workspace
+  (tabs)/
+    _layout.tsx                   # 3-tab bottom bar (Notes, Mind Map, Review + due badge)
+    index.tsx                     # Notes list, FTS5 search, #tag & Tasks filters, slide-to-delete
+    mindmap.tsx                   # Mind Map tab (Orbit | Field switcher + #tag filter)
+    review.tsx                    # Review hero, daily progress bar, flashcard list
+  notes/[id].tsx                  # Unified live note editor (/notes/new draft or existing note)
+  flashcards/
+    session.tsx                   # FSRS-5 spaced repetition study session
+    edit/[id].tsx                 # Single card & From Paragraph cloze builder
 
 src/
-  theme/                  # Semantic light/dark/system tokens & ThemeProvider
-  components/             # Reusable editorial UI primitives, NoteCard, Markdown editor/renderer
+  components/
+    editor/
+      blockLineCodec.ts           # Pure Markdown line parser, serializer, & formatting codec
+      LiveBlockEditor.tsx         # Unified live block editor (stable TextInput keys)
+      MarkdownRenderer.tsx        # Inline rich token renderer ([[wikilinks]], links, #tags)
+      MarkdownToolbar.tsx         # Compact scrollable formatting & color toolbar
+    ui/                           # AppText, Button, Primitives, SwipeToDeleteRow, ErrorBoundary
   database/
-    adapter.ts            # DatabaseAdapter interface (decouples SQLite runtime)
-    client.ts             # ExpoSQLiteAdapter (WAL mode, FK enforcement, nested savepoints)
-    migrations/           # Versioned SQL migrations, FTS5 triggers, integrity check
-    repositories/         # Pure data-access layer (zero raw SQL in UI screens)
+    adapter.ts                    # DatabaseAdapter interface (decouples SQLite runtime)
+    client.ts                     # ExpoSQLiteAdapter (WAL mode, FK enforcement, serialized tx queue)
+    migrations/
+      001_initial_schema.ts       # Core relational schema + FTS5 virtual tables & triggers
+      002_performance_indexes.ts  # Narrowed FTS update trigger + composite performance indexes
+      runner.ts                   # Idempotent migration runner, FTS rebuild & integrity check
+    repositories/                 # Pure data-access layer (zero raw SQL in UI screens)
+      notesRepo.ts                # Notes CRUD, FTS ID batch lookup, revisions, Trash purge
+      linksRepo.ts                # Note links, Orbit connections + excerpts/due counts, Field graph
+      flashcardsRepo.ts           # Flashcards CRUD, batch insert, due/daily counts, FSRS review logs
+      tagsRepo.ts                 # Tags & note_tags synchronization
+      attachmentsRepo.ts          # Attachment metadata & note linking
+      settingsRepo.ts             # Key-value settings persistence
+      syncHelpers.ts              # Bounded sync_outbox & deletion_tombstones helpers
+  features/
+    connections/                  # OrbitalMindMap, FieldConstellationView, MindMapModals
+    flashcards/                   # clozeGenerator, ParagraphClozeBuilder
+    notes/                        # SettingsModal (Appearance, Text Size, Backup, Trash),
+                                  # NoteSnapshot (share as picture), markdownParser,
+                                  # noteMediaActions, NoteAttachmentsAndBacklinks
   services/
-    scheduler/            # SpacedRepetitionScheduler interface + FSRS-5 implementation
-    search/               # UniversalSearchService + Fts5SearchProvider (extensible for semantic search)
-    backup/               # Versioned v1 ZIP backup/restore + Markdown/JSON export
-    files/                # Persistent attachment storage + native sharing
-    notifications/        # Local daily review reminders
-    security/             # Biometric + SecureStore PIN lock
-  stores/                 # Zustand stores for UI/session state & capture draft
-  types/                  # Strict TypeScript domain models
-  utils/                  # UUID v4, ISO-8601 UTC dates, word count, FTS query sanitization
+    backup/backupService.ts       # Hardened v1 ZIP backup/restore + Markdown export
+    files/attachmentStorage.ts    # Persistent attachment storage (50 MB cap) + native sharing
+    onboarding/starterWorkspace.ts# First-launch 3-note + 2-card starter workspace seeder
+    scheduler/fsrsScheduler.ts    # FSRS-5 (ts-fsrs) spaced repetition scheduler
+    search/searchService.ts       # SQLite FTS5 + escaped tag search provider
+  stores/useAppStore.ts           # Lightweight Zustand store (ready, settings, dataVersion, undo)
+  theme/                          # WCAG-AA light/dark tokens, CONTENT_MAX_WIDTH, ThemeProvider
+  types/models.ts                 # Strict TypeScript domain models
+  utils/id.ts                     # UUID v4, relative dates, word count, safe URL & FTS sanitizers
 ```
 
-## Database Design
+## Database & Reliability Design
 
 - **Primary source of truth:** Local SQLite (`recall_pkm.db`) with `PRAGMA journal_mode = WAL` and `PRAGMA foreign_keys = ON`.
-- **Identifiers & Timestamps:** RFC 4122 v4 UUIDs and ISO-8601 UTC strings across all tables.
-- **Full-Text Search:** `notes_fts` and `attachments_fts` virtual tables (`tokenize = 'unicode61'`) kept synchronized via SQLite `AFTER INSERT / UPDATE / DELETE` triggers, plus `rebuildSearchIndexes()` for recovery/restore.
-- **Safe Deletions:** Notes use soft deletion (`deleted_at`) with Trash restoration; deleting a Collection safely reassigns its notes to the parent collection (or Inbox if top-level) and re-parents child collections.
-- **Sync Readiness:** Repository mutations record entries in `sync_outbox` and `deletion_tombstones` so future Supabase synchronization can replay changes without schema rewrites.
-
-## Enabling SQLCipher in Production/Development Builds
-
-Expo SQLite supports SQLCipher in custom development and production builds (not Expo Go). To enable encrypted SQLite storage:
-1. Set `"useSQLCipher": true` in `app.json` under the `expo-sqlite` plugin options.
-2. Generate and store a random 256-bit passphrase in `expo-secure-store` on first launch.
-3. Execute `PRAGMA key = '<passphrase>';` immediately after opening the database in `src/database/client.ts` before running migrations.
-4. Rebuild the Android Development/Production build via EAS Build or `npx expo run:android`.
+- **Concurrency safety:** `ExpoSQLiteAdapter` serializes top-level `withTransactionAsync` calls with an async queue and uses `SAVEPOINT` for nested transactions.
+- **Full-Text Search:** `notes_fts` and `attachments_fts` (`tokenize = 'unicode61'`) stay synced via triggers; Migration v2 narrows `notes_fts_after_update` to `OF title, content, deleted_at` so opening a note never triggers redundant FTS re-indexing.
+- **Safe Deletions:** Notes and flashcards use soft deletion (`deleted_at`), supporting instant 5-second Undo toasts plus full **Recently Deleted** recovery or permanent purge inside **Settings**.
+- **Bounded Outbox:** `sync_outbox` is capped to the latest 200 entries so frequent autosaves never bloat local storage.
 
 ## Testability
 
-`src/database/adapter.ts` abstracts SQLite calls behind `DatabaseAdapter`. In Jest, `tests/helpers/nodeSqliteAdapter.ts` implements `DatabaseAdapter` on top of Node's built-in `node:sqlite`, allowing automated tests to exercise real SQLite foreign keys, triggers, FTS5 search, migrations, FSRS scheduling, and full ZIP backup/restore without requiring an Android emulator.
+`src/database/adapter.ts` abstracts SQLite calls behind `DatabaseAdapter`. In Jest, `tests/helpers/nodeSqliteAdapter.ts` runs on Node's built-in `node:sqlite`, exercising real SQLite foreign keys, triggers, FTS5 search, migrations (v1 + v2), FSRS scheduling, block-editor line parsing, cloze generation, and full ZIP backup/restore without requiring an Android emulator.

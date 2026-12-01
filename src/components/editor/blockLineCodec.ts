@@ -3,7 +3,16 @@ import type { FormatAction, TextColorKey } from './MarkdownToolbar';
 
 export type LiveFormatCommand = FormatAction['key'];
 
-export type BlockKind = 'image' | 'file' | 'check' | 'heading' | 'bullet' | 'quote' | 'paragraph';
+export type BlockKind =
+  | 'image'
+  | 'file'
+  | 'check'
+  | 'heading'
+  | 'bullet'
+  | 'ordered'
+  | 'quote'
+  | 'divider'
+  | 'paragraph';
 
 export interface ParsedLine {
   kind: BlockKind;
@@ -14,8 +23,10 @@ export interface ParsedLine {
   isUnderline?: boolean;
   isStrike?: boolean;
   isHighlight?: boolean;
+  isCode?: boolean;
   colorKey?: TextColorKey;
   align?: 'left' | 'center' | 'right';
+  order?: number;
   uri?: string;
   attachment?: Attachment;
   headingLevel?: 1 | 2 | 3;
@@ -32,6 +43,9 @@ export interface ActiveLineFormatState {
   underline: boolean;
   strike: boolean;
   highlight: boolean;
+  code: boolean;
+  ordered: boolean;
+  order?: number;
   colorKey: TextColorKey;
   align?: 'left' | 'center' | 'right';
 }
@@ -49,9 +63,16 @@ function unwrapInlineWrappers(raw: string): Omit<ParsedLine, 'kind'> {
   let colorKey: TextColorKey | undefined;
   let align: ParsedLine['align'];
 
+  let isCode = false;
   let changed = true;
   while (changed) {
     changed = false;
+    if (cur.startsWith('`') && cur.endsWith('`') && cur.length > 2 && !cur.slice(1, -1).includes('`')) {
+      isCode = true;
+      cur = cur.slice(1, -1);
+      changed = true;
+      continue;
+    }
     const alignMatch = cur.match(/^<al:(left|center|right)>([\s\S]*)<\/al>$/);
     if (alignMatch) {
       align = alignMatch[1] as ParsedLine['align'];
@@ -104,7 +125,7 @@ function unwrapInlineWrappers(raw: string): Omit<ParsedLine, 'kind'> {
     }
   }
 
-  return { text: cur, isBold, isItalic, isUnderline, isStrike, isHighlight, colorKey, align };
+  return { text: cur, isBold, isItalic, isUnderline, isStrike, isHighlight, isCode, colorKey, align };
 }
 
 function wrapInlineStyles(parsed: ParsedLine): string {
@@ -121,6 +142,9 @@ function wrapInlineStyles(parsed: ParsedLine): string {
   }
   if (parsed.align && parsed.align !== 'left') {
     out = `<al:${parsed.align}>${out}</al>`;
+  }
+  if (parsed.isCode) {
+    out = `\u0060${out}\u0060`;
   }
   return out;
 }
@@ -168,6 +192,19 @@ export function parseLine(raw: string, attachments: Attachment[] = []): ParsedLi
     };
   }
 
+  if (/^\s*-{3,}\s*$/.test(raw)) {
+    return { kind: 'divider', text: '' };
+  }
+
+  const orderedMatch = raw.match(/^\s*(\d+)\.\s+(.*)$/);
+  if (orderedMatch) {
+    return {
+      kind: 'ordered',
+      order: Number(orderedMatch[1]),
+      ...unwrapInlineWrappers(orderedMatch[2]),
+    };
+  }
+
   const quoteMatch = raw.match(/^>\s+(.*)$/);
   if (quoteMatch) {
     return {
@@ -207,6 +244,8 @@ export function serializeLine(parsed: ParsedLine): string {
   if (parsed.kind === 'heading') return `${'#'.repeat(parsed.headingLevel ?? 2)} ${styled}`;
   if (parsed.kind === 'quote') return `> ${styled}`;
   if (parsed.kind === 'bullet') return `- ${styled}`;
+  if (parsed.kind === 'ordered') return `${parsed.order ?? 1}. ${styled}`;
+  if (parsed.kind === 'divider') return '---';
   return styled;
 }
 
@@ -220,6 +259,10 @@ export function applyLiveFormatToLine(
   const safeIdx = Math.max(0, Math.min(lineIndex, lines.length - 1));
   const parsed = parseLine(lines[safeIdx] ?? '', attachments);
 
+  if (command === 'divider') {
+    return content;
+  }
+
   if (parsed.kind === 'image' || parsed.kind === 'file') {
     const headingPrefix =
       command === 'h1' ? '# ' : command === 'h2' ? '## ' : command === 'h3' ? '### ' : '## ';
@@ -232,6 +275,8 @@ export function applyLiveFormatToLine(
         ? '- '
         : command === 'quote'
         ? '> '
+        : command === 'ordered'
+        ? '1. '
         : '';
     lines.splice(safeIdx + 1, 0, prefix);
     return lines.join('\n');
@@ -242,6 +287,12 @@ export function applyLiveFormatToLine(
       ...parsed,
       kind: parsed.kind === 'check' ? 'paragraph' : 'check',
       checked: false,
+    });
+  } else if (command === 'ordered') {
+    lines[safeIdx] = serializeLine({
+      ...parsed,
+      kind: parsed.kind === 'ordered' ? 'paragraph' : 'ordered',
+      order: 1,
     });
   } else if (command === 'h1' || command === 'h2' || command === 'h3') {
     const level: 1 | 2 | 3 = command === 'h1' ? 1 : command === 'h2' ? 2 : 3;
@@ -269,6 +320,7 @@ export function applyLiveFormatToLine(
   } else if (command in INLINE_STYLE_FLAGS) {
     const { flag, placeholder } = INLINE_STYLE_FLAGS[command as keyof typeof INLINE_STYLE_FLAGS];
     const isOn = Boolean(parsed[flag]);
+    if (parsed.kind === 'divider') return content;
     // Inline styles need text to attach to: toggling on an empty line is a
     // no-op instead of inserting a visible placeholder word.
     if (!isOn && !(parsed.text && parsed.text.trim())) {
@@ -291,6 +343,7 @@ const INLINE_STYLE_FLAGS = {
   underline: { flag: 'isUnderline' as const, placeholder: 'Underlined' },
   strike: { flag: 'isStrike' as const, placeholder: 'Strikethrough' },
   highlight: { flag: 'isHighlight' as const, placeholder: 'Highlight' },
+  code: { flag: 'isCode' as const, placeholder: undefined as string | undefined },
 };
 
 function hasAnyInlineStyle(parsed: ParsedLine): boolean {
@@ -330,7 +383,10 @@ export function getActiveLineFormats(
     heading: parsed.kind === 'heading',
     headingLevel: parsed.kind === 'heading' ? (parsed.headingLevel ?? 2) : undefined,
     bullet: parsed.kind === 'bullet',
+    ordered: parsed.kind === 'ordered',
+    order: parsed.kind === 'ordered' ? parsed.order : undefined,
     quote: parsed.kind === 'quote',
+    code: Boolean(parsed.isCode),
     bold: Boolean(parsed.isBold),
     italic: Boolean(parsed.isItalic),
     underline: Boolean(parsed.isUnderline),

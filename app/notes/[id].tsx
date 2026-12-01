@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   Keyboard,
+  useWindowDimensions,
   KeyboardAvoidingView,
   Linking,
   Pressable,
@@ -37,6 +38,7 @@ import {
   writeExportFileAndShare,
 } from '../../src/services/files/attachmentStorage';
 import { captureRef } from 'react-native-view-shot';
+import { NoteSnapshot } from '../../src/features/notes/NoteSnapshot';
 import { syncNoteWikilinksAndTags } from '../../src/features/notes/markdownParser';
 import {
   pickAndAttachFile,
@@ -69,6 +71,7 @@ export default function NoteScreen() {
   const isDraftRoute = !routeId || routeId === 'new';
   const router = useRouter();
   const { colors, fonts, fontScale, radius } = useTheme();
+  const { width: windowWidth } = useWindowDimensions();
   const bumpDataVersion = useAppStore((s) => s.bumpDataVersion);
   const setLastDeletedNote = useAppStore((s) => s.setLastDeletedNote);
 
@@ -328,6 +331,19 @@ export default function NoteScreen() {
       handleEditContent(applyAlignToLine(content, activeLineIndex, alignment));
       return;
     }
+    if (action.key === 'divider') {
+      const lines = content.split('\n');
+      const current = lines[activeLineIndex] ?? '';
+      if (current.trim().length === 0) {
+        lines[activeLineIndex] = '---';
+        handleEditContent(lines.join('\n'));
+      } else {
+        lines.splice(activeLineIndex + 1, 0, '---', '');
+        handleEditContent(lines.join('\n'));
+        setActiveLineIndex(activeLineIndex + 2);
+      }
+      return;
+    }
     const next = applyLiveFormatToLine(
       content,
       activeLineIndex,
@@ -455,11 +471,12 @@ export default function NoteScreen() {
     if (!shareSheetRef.current || shareBusy) return;
     setShareBusy(true);
     try {
+      // Captures the off-screen NoteSnapshot view: only title, date, and note
+      // content — never the keyboard, toolbar, or caret.
       const base64 = await captureRef(shareSheetRef.current, {
         format: 'png',
         quality: 1,
         result: 'base64',
-        snapshotContentContainer: true,
       });
       if (typeof base64 === 'string' && base64.length > 0) {
         // Named file so the shared PNG is "Notename20261130.png", not a tmp name.
@@ -573,7 +590,6 @@ export default function NoteScreen() {
       </View>
 
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
-      <View ref={shareSheetRef} collapsable={false} style={{ flex: 1 }}>
         <ScrollView
           ref={scrollViewRef}
           contentContainerStyle={styles.editorContent}
@@ -746,8 +762,25 @@ export default function NoteScreen() {
             </View>
           </>
         ) : null}
-      </View>
       </KeyboardAvoidingView>
+
+      {/* Off-screen clean snapshot for "Share note as picture" (content only) */}
+      <View
+        ref={shareSheetRef}
+        collapsable={false}
+        style={[
+          styles.snapshotOffscreen,
+          { width: windowWidth - 44, backgroundColor: colors.background },
+        ]}
+        pointerEvents="none"
+      >
+        <NoteSnapshot
+          title={title}
+          content={content}
+          attachments={attachments}
+          createdAt={createdAt}
+        />
+      </View>
 
       {/* Share note bottom sheet (reference layout) */}
       <RNModal visible={shareOpen} transparent animationType="slide" onRequestClose={() => setShareOpen(false)}>
@@ -816,4 +849,5 @@ const styles = StyleSheet.create({
   shareTitle: { textAlign: 'center', fontStyle: 'italic', marginBottom: 10 },
   shareOption: { paddingVertical: 14 },
   shareOptionText: { fontStyle: 'italic' },
+  snapshotOffscreen: { position: 'absolute', top: 0, left: -9999, padding: 22 },
 });
